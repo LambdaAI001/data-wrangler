@@ -24,43 +24,69 @@ uv sync --locked
 
 ## Run
 
-Everything in Docker (Postgres, Redis, MinIO, migrations + dev seed, API):
-
 ```bash
 docker compose up -d --build
-curl http://localhost:8000/health/ready   # database, redis and storage should be "up"
+curl http://localhost:8000/health/ready   # database, redis, storage, auth, sandbox: "up"
 ```
 
-API docs: <http://localhost:8000/docs>. MinIO console: <http://localhost:9001>.
+This starts the following services:
 
-Or run the API locally against the compose services:
+| Service | Address |
+|---|---|
+| API | <http://localhost:8000> (docs at `/docs`) |
+| Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
+| MinIO console | <http://localhost:9001> |
+| Code sandbox | Internal only; no published port |
+
+It also runs Postgres, Redis and the migrations.
+
+### Sign in and try it
+
+The local Keycloak realm `bella` has two users: `alice` / `alice` and `bob` / `bob`.
+Each user's first request creates their account and a personal workspace.
 
 ```bash
-docker compose up -d postgres redis minio
-uv run alembic upgrade head
-uv run python -m app.seed                 # creates the development workspace
-uv run uvicorn app.main:create_app --factory --reload --port 8000
-```
+TOKEN=$(curl -s -d "client_id=bella-cli&grant_type=password&username=alice&password=alice" \
+  http://localhost:8080/realms/bella/protocol/openid-connect/token | jq -r .access_token)
+AUTH="Authorization: Bearer $TOKEN"
 
-### Try it
-
-```bash
-curl -F "file=@sales.csv;type=text/csv" http://localhost:8000/api/v1/datasets
-curl -H "content-type: application/json" -d '{}' http://localhost:8000/api/v1/conversations
-curl -N -H "content-type: application/json" -d '{"content": "Which region grew fastest?"}' \
+curl -H "$AUTH" http://localhost:8000/api/v1/me
+curl -H "$AUTH" -F "file=@sales.csv;type=text/csv" http://localhost:8000/api/v1/datasets
+curl -H "$AUTH" -H "content-type: application/json" -d '{}' \
+  http://localhost:8000/api/v1/conversations
+curl -N -H "$AUTH" -H "content-type: application/json" \
+  -d '{"content": "Which region grew fastest?"}' \
   http://localhost:8000/api/v1/conversations/<conversation-id>/messages
 ```
 
-The last call streams Server-Sent Events: `message_start`, `tool_call` (with the code),
-`tool_result`, `artifact` (charts, fetched from `/api/v1/artifacts/<id>`), then `answer` or
-`error`, then `done`.
+Two notes on these requests:
+- **Picking a workspace.** Users who belong to more than one workspace must send
+  `X-Workspace-ID: <id>`; `/me` lists their workspaces.
+- **Streamed answers.** The question endpoint streams Server-Sent Events: `message_start`,
+  `tool_call` (with the code), `tool_result`, `artifact` (charts, fetched from
+  `/api/v1/artifacts/<id>`), then `answer` or `error`, then `done`.
+
+The `bella-cli` client uses Keycloak's password grant. It exists for local testing only;
+browsers use `bella-web`, which signs in with the authorization code flow and PKCE.
+
+### Running the API outside Docker
+
+```bash
+docker compose up -d postgres redis minio keycloak
+uv run alembic upgrade head
+uv run uvicorn app.main:create_app --factory --reload --port 8000
+```
+
+Outside Docker, code runs in a local subprocess (`BELLA_EXECUTOR_BACKEND=subprocess`). That
+is **not** a security boundary; use it only for development.
 
 ## Test
 
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 uv run pytest                          # unit tests: no services, no network
-uv run pytest -m integration           # needs: docker compose up -d postgres minio
+uv run pytest -m integration           # needs: docker compose up -d postgres redis minio
+docker compose exec -T api python - < scripts/check_sandbox.py   # attacks the sandbox
 ```
 
 End-to-end smoke test (calls the real NVIDIA API and spends tokens): set
@@ -71,32 +97,48 @@ End-to-end smoke test (calls the real NVIDIA API and spends tokens): set
 
 ```
 app/
-  api/            thin FastAPI routes, dependencies, SSE encoding
-  services/       business logic: datasets, ingestion, conversations, turns, artifacts
+  api/            thin FastAPI routes, dependencies (auth, permissions, rate limits), SSE
+  auth/           token verification (JWKS), workspace context, role permissions
+  services/       business logic: datasets, ingestion, conversations, turns, workspaces,
+                  identity, audit, artifacts
   repositories/   all SQL; every query is scoped to a workspace
   agent/          Haystack Agent, tools, prompts, LLM factory (primary + fallback model)
-  executor/       CodeExecutor interface + subprocess implementation
+  executor/       CodeExecutor interface; subprocess (dev) and sandbox client
+  sandbox/        the sandbox service's server
   db/             SQLAlchemy models and session; migrations live in migrations/
-  infra/          object storage (S3 API via aioboto3) and Redis clients
-  core/           settings, logging, request-context middleware, error envelope
+  infra/          object storage (S3 API via aioboto3), Redis, rate limiter
+  core/           settings, logging, middleware (request context, body limits), errors
 ```
 
-- **Datasets.** Uploads are streamed to object storage and converted to Parquet in a
-  worker thread. Each Excel sheet becomes its own dataset. A stored profile (dtypes, null
-  and unique counts, samples, numeric summary, and non-numeric codes such as `..` found in
-  mostly-numeric columns) feeds `describe_dataset`. Only empty cells are treated as missing,
-  so codes reach the agent unchanged.
-- **Agent turns.** `POST .../messages` saves the user's message, then runs the agent in an
-  app-level background task group. The run continues and is saved if the client
-  disconnects. Tool calls, truncated results, model, token usage and latency are stored on
-  the assistant message. Charts are stored as artifacts as soon as they are produced.
-- **Code execution.** `run_python` runs in a separate `python -I` process with a hard
-  timeout, memory and CPU limits (POSIX), capped output and no secrets in its environment.
-  **This is not a security boundary**; Phase 2 replaces it with a container sandbox behind
-  the same `CodeExecutor` interface.
-- **Tenancy.** Every tenant-owned table has `workspace_id`. Until authentication arrives
-  (Phase 2), all requests use a seeded development workspace via the single
-  `get_current_workspace` dependency, which refuses to run in production.
+- **Authentication.** Every `/api/v1` route needs a bearer token from Keycloak. Tokens are
+  verified against Keycloak's published keys, checking issuer, audience and expiry.
+  Keycloak owns identity; Bella keeps users, workspaces and memberships.
+- **Workspaces and roles.** A user can belong to several workspaces, each with a role:
+  - **Viewer:** reads datasets and asks questions.
+  - **Member:** also uploads and deletes datasets.
+  - **Admin:** also manages members, sees every conversation and reads the audit log.
+  - **Owner:** also manages admins and other owners.
+
+  Datasets are shared across the workspace. Conversations and their charts are private to
+  their creator, except that admins and owners can read them.
+- **Datasets.** Uploads are checked (size, extension, file content, zip-bomb guard),
+  streamed to object storage, and converted to Parquet; each Excel sheet becomes its own
+  dataset. Each dataset gets a stored profile that feeds `describe_dataset`. Only empty
+  cells count as missing, so codes such as `..` reach the agent unchanged.
+- **Agent turns.** Posting a message saves it, then runs the agent in an app-level
+  background task group. The run continues and is saved even if the client disconnects.
+- **Code sandbox.** Agent code runs in a separate container:
+  - internal-only network (no internet, databases or storage)
+  - read-only filesystem
+  - a separate unprivileged account that can't read the server's secrets
+  - one run at a time, with every process and file purged afterwards
+
+  `scripts/check_sandbox.py` verifies these properties against the real container.
+- **Audit log.** Changes to datasets, conversations, workspaces and memberships, plus
+  first logins, are recorded in the same transaction as the change. Each event records the
+  actor, request ID, IP address and user agent, but never message content.
+- **Limits.** There are per-user rate limits in Redis (requests, questions and uploads; a
+  429 includes `Retry-After`). Request bodies are size-limited before they're parsed.
 - **Errors.** Every error uses one envelope:
   `{"error": {"code", "message", "details", "request_id"}}`.
 - **Telemetry.** Haystack's third-party usage telemetry is disabled.

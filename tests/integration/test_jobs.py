@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import anyio
 import pytest
+from opentelemetry import trace
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -14,6 +15,7 @@ from app.db.models import Job, JobStatus
 from app.db.session import create_session_factory
 from app.jobs.queue import JobQueue, enqueue
 from app.jobs.worker import PermanentJobError, Worker, WorkerConfig
+from tests import otel
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -218,3 +220,25 @@ async def test_abandoned_handler_is_called(
     async with sessions() as session:
         status = (await session.execute(select(Job.status).where(Job.id == job_id))).scalar_one()
     assert status is JobStatus.FAILED
+
+
+async def test_job_span_joins_the_enqueuing_requests_trace(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    otel.install()
+    otel.SPANS.clear()
+    succeeded_before = otel.metric_total("bella.jobs", kind="test", outcome="succeeded")
+    with trace.get_tracer("test").start_as_current_span("POST /api/v1/datasets") as request:
+        await _enqueue(sessions)
+
+    async def handler(_: Job) -> None:
+        return None
+
+    worker = Worker(JobQueue(sessions), {"test": handler}, FAST)
+    assert await worker.run_once()
+
+    [job_span] = otel.spans("job test")
+    assert job_span.context is not None
+    assert job_span.context.trace_id == request.get_span_context().trace_id
+    assert (job_span.attributes or {})["job.outcome"] == "succeeded"
+    assert otel.metric_total("bella.jobs", kind="test", outcome="succeeded") == succeeded_before + 1

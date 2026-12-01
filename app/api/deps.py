@@ -13,6 +13,7 @@ from app.auth.permissions import Permission
 from app.auth.tokens import Principal, TokenVerifier
 from app.core.config import Settings
 from app.core.errors import AuthenticationError, TooManyRequestsError
+from app.core.metrics import REFUSALS
 from app.db.models import User
 from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStore
@@ -104,6 +105,7 @@ class RateLimit:
                 structlog.get_logger(__name__).info(
                     "rate_limited", bucket=self.bucket, window_s=window_s
                 )
+                REFUSALS.add(1, {"reason": f"rate_limit_{self.bucket}"})
                 raise TooManyRequestsError(
                     "Too many requests. Please slow down.", retry_after_s=decision.retry_after_s
                 )

@@ -107,6 +107,11 @@ class Settings(BaseSettings):
     worker_cache_max_bytes: int = Field(default=5 * 1024 * 1024 * 1024, gt=0)
     """On shutdown, running jobs (answers can take minutes) get this long to finish."""
 
+    # Telemetry (OpenTelemetry over OTLP/HTTP)
+    otel_enabled: bool = False
+    otel_endpoint: str = "http://localhost:4318"
+    otel_metrics_interval_s: float = Field(default=15.0, gt=0)
+
     # Authentication (OIDC access tokens from Keycloak)
     auth_issuer: str = "http://localhost:8080/realms/bella"
     auth_jwks_url: str | None = None

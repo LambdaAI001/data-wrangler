@@ -2,17 +2,24 @@
 
 import os
 import socket
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import anyio
 import structlog
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from app.core.metrics import JOB_DURATION, JOB_QUEUE_WAIT, JOBS
+from app.core.telemetry import extract_trace
 from app.db.models import Job
 from app.jobs.queue import JobQueue
 
 logger = structlog.get_logger(__name__)
+_tracer = trace.get_tracer(__name__)
 
 
 class PermanentJobError(Exception):
@@ -88,6 +95,24 @@ class Worker:
                     await self._stopping.wait()
 
     async def _execute(self, job: Job) -> None:
+        waited = (datetime.now(UTC) - job.run_after).total_seconds()
+        JOB_QUEUE_WAIT.record(max(waited, 0.0), {"kind": job.kind})
+        with _tracer.start_as_current_span(
+            f"job {job.kind}",
+            context=extract_trace(job.payload),
+            kind=SpanKind.CONSUMER,
+            attributes={"job.id": str(job.id), "job.kind": job.kind, "job.attempt": job.attempts},
+        ) as span:
+            started = time.perf_counter()
+            result = await self._execute_in_span(job)
+            span.set_attribute("job.outcome", result)
+            if result in ("failed", "retrying"):
+                span.set_status(Status(StatusCode.ERROR))
+            JOBS.add(1, {"kind": job.kind, "outcome": result})
+            JOB_DURATION.record(time.perf_counter() - started, {"kind": job.kind})
+
+    async def _execute_in_span(self, job: Job) -> str:
+        """Run the job; returns its outcome: succeeded, retrying, failed, released or lost."""
         log = logger.bind(job_id=str(job.id), kind=job.kind, attempt=job.attempts)
         handler = self.handlers[job.kind]
         outcome: BaseException | None = None
@@ -125,15 +150,18 @@ class Worker:
             tasks.start_soon(heartbeat)
             tasks.start_soon(watch_shutdown)
 
+        result = "lost"
         with anyio.CancelScope(shield=True):
             if ended_by == "lease_lost":
                 log.error("job_lease_lost")
             elif ended_by == "shutdown":
                 log.warning("job_released_on_shutdown")
                 await self.queue.release(job.id, self.worker_id)
+                result = "released"
             elif outcome is None:
                 await self.queue.complete(job.id, self.worker_id)
                 log.info("job_succeeded")
+                result = "succeeded"
             else:
                 permanent = isinstance(outcome, PermanentJobError)
                 backoff = self.config.retry_base_s * 2 ** max(job.attempts - 1, 0)
@@ -150,12 +178,15 @@ class Worker:
                     retrying=retrying,
                     exc_info=None if permanent else outcome,
                 )
+                result = "retrying" if retrying else "failed"
+        return result
 
     async def _reaper(self) -> None:
         while not self._stopping.is_set():
             try:
                 for job in await self.queue.reap(self.config.lease_s):
                     logger.error("job_abandoned", job_id=str(job.id), kind=job.kind)
+                    JOBS.add(1, {"kind": job.kind, "outcome": "abandoned"})
                     on_abandoned = self.abandoned_handlers.get(job.kind)
                     if on_abandoned is not None:
                         await on_abandoned(job)

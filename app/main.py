@@ -7,6 +7,7 @@ import httpx
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from app import __version__
 from app.api.health import router as health_router
@@ -18,6 +19,7 @@ from app.core.config import Environment, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.core.telemetry import setup_telemetry
 from app.db.session import create_engine, create_session_factory
 from app.infra.cache import create_redis
 from app.infra.rate_limit import RateLimiter
@@ -37,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with AsyncExitStack() as stack:
         engine = create_engine(settings)
         stack.push_async_callback(engine.dispose)
+        stack.callback(setup_telemetry(settings, "bella-api", engine).shutdown)
 
         redis = create_redis(settings)
         stack.push_async_callback(redis.aclose)
@@ -108,6 +111,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Added last so it wraps everything above and tags every response.
     app.add_middleware(RequestContextMiddleware)
 
+    if settings.otel_enabled:
+        # Health probes would drown out real traffic in traces.
+        FastAPIInstrumentor.instrument_app(app, excluded_urls="/health/.*")
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_v1_prefix)

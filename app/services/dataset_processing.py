@@ -10,10 +10,12 @@ from pathlib import Path
 
 import anyio
 import structlog
+from opentelemetry import trace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.metrics import DATASETS
 from app.db.models import Dataset, DatasetStatus, Job
 from app.infra.storage import ObjectStore
 from app.services.audit import AuditLog
@@ -86,6 +88,7 @@ class DatasetProcessor:
             except IngestionError as exc:
                 log.info("dataset_unreadable", reason=str(exc))
                 await self.fail(dataset_id, str(exc))
+                DATASETS.add(1, {"format": file_format.value, "outcome": "unreadable"})
                 return
 
             # Ids are derived from the dataset's, so a retried job overwrites its own
@@ -105,6 +108,15 @@ class DatasetProcessor:
                 await self._storage.delete(key)
             return
         log.info("dataset_ready", tables=len(tables), rows=tables[0].row_count)
+        DATASETS.add(1, {"format": file_format.value, "outcome": "ready"})
+        trace.get_current_span().set_attributes(
+            {
+                "bella.dataset.format": file_format.value,
+                "bella.dataset.tables": len(tables),
+                "bella.dataset.rows": tables[0].row_count,
+                "bella.dataset.size_bytes": dataset.size_bytes,
+            }
+        )
 
     async def _publish(
         self,

@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.telemetry import inject_trace
 from app.db.models import Job, JobStatus
 
 
@@ -31,7 +32,12 @@ class SessionJobs:
 def enqueue(
     session: AsyncSession, kind: str, payload: dict[str, Any], *, max_attempts: int = 3
 ) -> Job:
-    """Add a job to ``session``; it becomes visible when the caller commits."""
+    """Add a job to ``session``; it becomes visible when the caller commits.
+
+    The current trace travels in the payload, so the worker's span joins the request's.
+    """
+    payload = dict(payload)
+    inject_trace(payload)
     job = Job(id=uuid.uuid4(), kind=kind, payload=payload, max_attempts=max_attempts)
     session.add(job)
     return job

@@ -13,14 +13,17 @@ from typing import Any
 
 import structlog
 from haystack.tools.tool import Tool
+from opentelemetry import trace
 
 from app.agent.datasets import AgentDataset, DatasetFiles
 from app.agent.events import ArtifactEvent, EmitEvent, ToolCallEvent, ToolResultEvent
 from app.core.config import Settings
+from app.core.metrics import TOOL_CALLS, TOOL_DURATION
 from app.db.models import Artifact
 from app.executor import ArtifactFile, CodeExecutor
 
 logger = structlog.get_logger(__name__)
+_tracer = trace.get_tracer(__name__)
 
 RecordArtifact = Callable[[ArtifactFile], Awaitable[Artifact]]
 
@@ -127,17 +130,20 @@ class AgentToolbox:
         await self._emit(ToolCallEvent(call_id=call_id, tool=tool, arguments=arguments))
         started = time.perf_counter()
         is_error = False
-        try:
-            output = await body(call_id)
-        except ToolError as exc:
-            output, is_error = f"Error: {exc}", True
-        except Exception:
-            logger.exception("agent_tool_failed", tool=tool)
-            output, is_error = (
-                "Error: the tool failed unexpectedly. Try a different approach.",
-                True,
-            )
+        # The code itself is not put on the span: it can embed values from the data.
+        with _tracer.start_as_current_span(f"tool {tool}", attributes={"bella.tool": tool}) as span:
+            try:
+                output = await body(call_id)
+            except ToolError as exc:
+                output, is_error = f"Error: {exc}", True
+            except Exception:
+                logger.exception("agent_tool_failed", tool=tool)
+                output = "Error: the tool failed unexpectedly. Try a different approach."
+                is_error = True
+            span.set_attribute("bella.tool.error", is_error)
         duration_ms = int((time.perf_counter() - started) * 1000)
+        TOOL_CALLS.add(1, {"tool": tool, "outcome": "error" if is_error else "ok"})
+        TOOL_DURATION.record(duration_ms / 1000, {"tool": tool})
 
         output = _truncate(output, self._settings.agent_tool_result_max_chars)
         self.trace.append(

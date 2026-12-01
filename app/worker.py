@@ -19,6 +19,7 @@ from app.agent.llm import build_chat_generator
 from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
+from app.core.telemetry import setup_telemetry
 from app.db.session import create_engine, create_session_factory
 from app.executor import CodeExecutor
 from app.executor.sandbox import SandboxExecutor
@@ -43,6 +44,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
     async with AsyncExitStack() as stack:
         engine = create_engine(settings)
         stack.push_async_callback(engine.dispose)
+        stack.callback(setup_telemetry(settings, "bella-worker", engine).shutdown)
         session_factory = create_session_factory(engine)
         storage = await stack.enter_async_context(create_object_storage(settings))
         redis = create_redis(settings)

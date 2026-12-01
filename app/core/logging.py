@@ -6,10 +6,13 @@ import sys
 import structlog
 from structlog.types import Processor
 
+from app.core.telemetry import add_trace_ids
+
 
 def configure_logging(*, level: str, json_logs: bool) -> None:
     shared_processors: list[Processor] = [
         structlog.contextvars.merge_contextvars,
+        add_trace_ids,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),

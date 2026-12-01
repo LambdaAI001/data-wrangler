@@ -11,12 +11,14 @@ from typing import Any
 
 import anyio
 import structlog
+from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
 from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.metrics import LLM_COST, LLM_TOKENS, TURN_DURATION, TURNS
 from app.db.models import Artifact, Job, Message, MessageRole
 from app.executor import ArtifactFile
 from app.infra.turn_events import TurnEvents
@@ -116,6 +118,7 @@ class TurnRunner:
             error = _UNEXPECTED
 
         message_id = await self._save(turn, outcome, error)
+        self._observe(turn, outcome, error)
         if outcome is not None and message_id is not None:
             await send(
                 "answer",
@@ -173,6 +176,36 @@ class TurnRunner:
             logger.exception("assistant_message_save_failed")
             return None
         return message.id
+
+    def _observe(
+        self, turn: Turn, outcome: AgentOutcome | None, error: tuple[str, str] | None
+    ) -> None:
+        """Turn metrics, and the outcome on the job's span. Ids go on spans, not metrics."""
+        span = trace.get_current_span()
+        span.set_attribute("bella.conversation_id", str(turn.conversation_id))
+        if outcome is None:
+            code = (error or _UNEXPECTED)[0]
+            TURNS.add(1, {"outcome": code})
+            span.set_attribute("bella.turn.error", code)
+            return
+        attributes = {"outcome": "answered", "model": outcome.model}
+        TURNS.add(1, attributes)
+        TURN_DURATION.record(outcome.latency_ms / 1000, {"model": outcome.model})
+        LLM_TOKENS.add(outcome.prompt_tokens, {"model": outcome.model, "type": "prompt"})
+        LLM_TOKENS.add(outcome.completion_tokens, {"model": outcome.model, "type": "completion"})
+        cost = _cost(self._settings, outcome)
+        if cost is not None:
+            LLM_COST.add(cost, {"model": outcome.model})
+        span.set_attributes(
+            {
+                "bella.model": outcome.model,
+                "bella.verified": outcome.verified,
+                "bella.reprompted": outcome.reprompted,
+                "bella.tool_calls": len(outcome.tool_calls),
+                "gen_ai.usage.input_tokens": outcome.prompt_tokens,
+                "gen_ai.usage.output_tokens": outcome.completion_tokens,
+            }
+        )
 
     def _event(self, event: AgentEvent) -> tuple[str, dict[str, Any]]:
         match event:

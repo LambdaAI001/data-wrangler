@@ -13,6 +13,7 @@ from app.auth.context import WorkspaceContext
 from app.auth.permissions import Permission
 from app.core.config import Settings
 from app.core.errors import AppError, BadRequestError, NotFoundError
+from app.core.metrics import REFUSALS
 from app.db.models import Conversation, Message, MessageRole, Workspace
 from app.services.audit import AuditLog
 
@@ -89,6 +90,7 @@ class UsageService:
         now = datetime.now(UTC)
         used = await self.tokens_since(workspace_id, _month_start(now))
         if used >= budget:
+            REFUSALS.add(1, {"reason": "budget"})
             raise BudgetExceededError(used, budget, now)
 
     async def tokens_since(self, workspace_id: uuid.UUID, since: datetime) -> int:

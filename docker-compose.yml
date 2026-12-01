@@ -44,7 +44,7 @@ services:
 
   migrate:
     build: .
-    command: ["alembic", "upgrade", "head"]
+    command: ["sh", "-c", "alembic upgrade head && python -m app.seed"]
     env_file: .env
     environment: &container-urls
       BELLA_DATABASE_URL: postgresql+asyncpg://bella:bella@postgres:5432/bella

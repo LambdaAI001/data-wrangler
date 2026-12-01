@@ -1,0 +1,47 @@
+"""Uploaded datasets and their converted Parquet form."""
+
+import enum
+import uuid
+from typing import Any
+
+from sqlalchemy import BigInteger, Index, Integer, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, WorkspaceOwnedMixin, string_enum
+
+
+class DatasetStatus(enum.StrEnum):
+    UPLOADED = "uploaded"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
+    """One analysable table.
+
+    An Excel workbook produces one Dataset per sheet. The sheets share ``upload_group_id``
+    and ``original_storage_key``; the original file is removed with the last sibling.
+    """
+
+    __tablename__ = "datasets"
+    __table_args__ = (Index("ix_datasets_workspace_id_created_at", "workspace_id", "created_at"),)
+
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(255), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sheet_name: Mapped[str | None] = mapped_column(String(255))
+    upload_group_id: Mapped[uuid.UUID] = mapped_column(index=True, nullable=False)
+    original_storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    parquet_storage_key: Mapped[str | None] = mapped_column(String(1024))
+    row_count: Mapped[int | None] = mapped_column(BigInteger)
+    column_count: Mapped[int | None] = mapped_column(Integer)
+    profile: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    status: Mapped[DatasetStatus] = mapped_column(
+        string_enum(DatasetStatus, "dataset_status"),
+        nullable=False,
+        default=DatasetStatus.UPLOADED,
+    )
+    error_message: Mapped[str | None] = mapped_column(Text)

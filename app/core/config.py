@@ -3,6 +3,7 @@
 from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -49,6 +50,10 @@ class Settings(BaseSettings):
     storage_access_key: SecretStr
     storage_secret_key: SecretStr
     storage_bucket: str = "bella-datasets"
+
+    # Development workspace: every request uses it until authentication arrives in Phase 2.
+    dev_workspace_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
+    dev_workspace_name: str = "Development"
 
     # LLM provider (used from Phase 1)
     nvidia_api_key: SecretStr | None = None

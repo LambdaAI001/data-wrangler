@@ -8,7 +8,9 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.repositories.workspaces import WorkspaceRepository
 from app.services.health import HealthChecker, check_database, check_redis
+from app.services.workspaces import WorkspaceContext, resolve_dev_workspace
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -36,3 +38,15 @@ def get_health_checker(request: Request) -> HealthChecker:
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 HealthCheckerDep = Annotated[HealthChecker, Depends(get_health_checker)]
+
+
+async def get_current_workspace(session: DbSession, settings: SettingsDep) -> WorkspaceContext:
+    """The workspace this request acts in.
+
+    Phase 1: the fixed development workspace. Phase 2 replaces only this function with
+    one that reads the authenticated user's workspace from their token.
+    """
+    return await resolve_dev_workspace(WorkspaceRepository(session), settings)
+
+
+CurrentWorkspace = Annotated[WorkspaceContext, Depends(get_current_workspace)]

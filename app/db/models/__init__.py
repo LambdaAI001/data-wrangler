@@ -1,0 +1,17 @@
+"""All ORM models, imported here so Alembic autogenerate sees the full metadata."""
+
+from app.db.models.artifact import Artifact
+from app.db.models.conversation import Conversation, Message, MessageRole, conversation_datasets
+from app.db.models.dataset import Dataset, DatasetStatus
+from app.db.models.workspace import Workspace
+
+__all__ = [
+    "Artifact",
+    "Conversation",
+    "Dataset",
+    "DatasetStatus",
+    "Message",
+    "MessageRole",
+    "Workspace",
+    "conversation_datasets",
+]

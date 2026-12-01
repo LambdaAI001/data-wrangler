@@ -43,6 +43,11 @@ class PermissionDeniedError(AppError):
     code = "permission_denied"
 
 
+class ServiceUnavailableError(AppError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "service_unavailable"
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str

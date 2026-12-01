@@ -90,8 +90,10 @@ class AgentToolbox:
                 name="run_python",
                 description=(
                     "Run Python code. Datasets are preloaded as DataFrames under their "
-                    "variable names; pd, np and plt are imported. Returns printed output "
-                    "(and the value of a trailing expression), errors, and created charts."
+                    "variable names (except large ones); sql(query) runs DuckDB SQL over all "
+                    "datasets as tables named by those variables and returns a DataFrame. "
+                    "pd, np and plt are imported. Returns printed output (and the value of a "
+                    "trailing expression), errors, and created charts."
                 ),
                 parameters={
                     "type": "object",
@@ -170,6 +172,9 @@ class AgentToolbox:
                     "sheet": d.sheet_name,
                     "rows": d.row_count,
                     "columns": d.column_count,
+                    "access": "sql() only (too large for a DataFrame)"
+                    if d.large
+                    else "DataFrame variable, or sql()",
                 }
                 for d in self._datasets
             ],

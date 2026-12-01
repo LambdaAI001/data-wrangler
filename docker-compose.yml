@@ -78,9 +78,14 @@ services:
     environment:
       BELLA_SANDBOX_TOKEN: ${BELLA_SANDBOX_TOKEN:-local-sandbox-token}
       BELLA_SANDBOX_RUN_AS_USER: sandbox-runner
+      # Datasets and executions live on disk-backed scratch space, not RAM-backed tmpfs.
+      # /scratch is root-owned 0755: code can write only inside the directory handed to it.
+      TMPDIR: /scratch
     read_only: true
     tmpfs:
-      - /tmp:size=2g,mode=1777
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - sandbox-scratch:/scratch
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]
@@ -146,5 +151,6 @@ networks:
     internal: true # no route out: the sandbox can reach only the API
 
 volumes:
+  sandbox-scratch:
   postgres-data:
   minio-data:

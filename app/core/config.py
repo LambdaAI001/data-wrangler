@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     executor_max_output_chars: int = Field(default=20_000, ge=1_000)
     executor_max_artifacts: int = Field(default=5, ge=0)
     executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    executor_eager_load_max_bytes: int = Field(default=200 * 1024 * 1024, ge=0)
+    """Datasets whose Parquet file is larger are not preloaded; the agent queries them
+    with sql() instead (DuckDB, without loading the whole table into memory)."""
 
     # Rate limits, per user (0 disables a limit)
     rate_limit_requests_per_minute: int = Field(default=300, ge=0)

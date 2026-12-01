@@ -36,6 +36,7 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     upload_group_id: Mapped[uuid.UUID] = mapped_column(index=True, nullable=False)
     original_storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     parquet_storage_key: Mapped[str | None] = mapped_column(String(1024))
+    parquet_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     row_count: Mapped[int | None] = mapped_column(BigInteger)
     column_count: Mapped[int | None] = mapped_column(Integer)
     profile: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

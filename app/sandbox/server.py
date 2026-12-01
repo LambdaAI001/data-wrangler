@@ -49,7 +49,7 @@ class SandboxSettings(BaseSettings):
     max_output_chars: int = Field(default=20_000, ge=1_000)
     max_artifacts: int = Field(default=5, ge=0)
     max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
-    max_request_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+    max_request_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
     log_level: str = "INFO"
     log_json: bool = True
 
@@ -80,6 +80,7 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
         ),
         run_as=run_as,
     )
+    executor.purge()  # a crash may have left a previous run's files or processes behind
     one_at_a_time = anyio.Lock()
     expected = f"Bearer {settings.token.get_secret_value()}".encode()
 
@@ -112,7 +113,9 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
                     if not isinstance(upload, UploadFile) or not str(variable).isidentifier():
                         return _error(400, "bad_request")
                     path = staging / f"{len(datasets)}.parquet"
-                    await anyio.Path(path).write_bytes(await upload.read())
+                    async with await anyio.open_file(path, "wb") as out:
+                        while chunk := await upload.read(1024 * 1024):
+                            await out.write(chunk)
                     datasets[str(variable)] = path
                 # The code's account must be able to read the inputs, nothing else here.
                 await anyio.to_thread.run_sync(staging.chmod, 0o755)

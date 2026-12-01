@@ -79,6 +79,56 @@ def format_error(exc: BaseException) -> str:
     return text.rstrip()
 
 
+class LargeDataset:
+    """Stands in for a dataset too large to load as a DataFrame; explains what to do."""
+
+    def __init__(self, variable: str) -> None:
+        self._variable = variable
+
+    def _refuse(self) -> RuntimeError:
+        example = f"sql('SELECT count(*) FROM {self._variable}')"  # noqa: S608  (a hint, not a query)
+        return RuntimeError(
+            f"{self._variable} is too large to load into memory. Query it with SQL instead, "
+            f"e.g. {example}, which returns a DataFrame."
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        raise self._refuse()
+
+    def __getitem__(self, key: Any) -> Any:
+        raise self._refuse()
+
+    def __len__(self) -> int:
+        raise self._refuse()
+
+    def __repr__(self) -> str:
+        return f"<{self._variable}: large dataset; query it with sql(...)>"
+
+
+def _sql_function(datasets: dict[str, str], memory_bytes: int) -> Any:
+    """``sql(query)``: DuckDB over every dataset, each a view named by its variable."""
+    import duckdb  # imported after the limits apply
+
+    con = duckdb.connect(
+        config={
+            # Leave headroom under RLIMIT_AS for Python, pandas and the result itself.
+            "memory_limit": f"{max(memory_bytes // (4 * 1024 * 1024), 64)}MB",
+            "threads": 2,
+            "autoinstall_known_extensions": False,
+            "autoload_known_extensions": False,
+        }
+    )
+    for variable, path in datasets.items():
+        literal = "'" + path.replace("'", "''") + "'"
+        con.execute(f'CREATE VIEW "{variable}" AS SELECT * FROM read_parquet({literal})')  # noqa: S608
+
+    def sql(query: str) -> Any:
+        """Run DuckDB SQL; datasets are tables named by their variables. Returns a DataFrame."""
+        return con.execute(query).df()
+
+    return sql
+
+
 def main(request_path: str) -> None:
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     limit_resources(request["memory_bytes"], request["cpu_seconds"])
@@ -97,10 +147,14 @@ def main(request_path: str) -> None:
     output = CappedWriter(request["max_output_chars"])
     error: str | None = None
     namespace: dict[str, Any] = {"__name__": "__main__", "pd": pd, "np": np, "plt": plt}
+    eager_limit = request.get("eager_load_max_bytes", 0)
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
         try:
-            for variable, path in request["datasets"].items():
-                namespace[variable] = pd.read_parquet(path)
+            datasets: dict[str, str] = request["datasets"]
+            namespace["sql"] = _sql_function(datasets, request["memory_bytes"])
+            for variable, path in datasets.items():
+                small = Path(path).stat().st_size <= eager_limit
+                namespace[variable] = pd.read_parquet(path) if small else LargeDataset(variable)
             run_code(request["code"], namespace)
         except BaseException as exc:  # noqa: BLE001  (everything, even SystemExit, is reported)
             error = format_error(exc)

@@ -3,7 +3,8 @@
 import base64
 import binascii
 import json
-from collections.abc import Mapping
+import uuid
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 
 import anyio
@@ -18,6 +19,7 @@ _UNAVAILABLE = "The code sandbox is unavailable right now. Try again shortly."
 _ALLOWED_ARTIFACT_TYPES = frozenset({"image/png"})
 # Time for transfer and queueing on top of the code's own limit.
 _OVERHEAD_S = 60.0
+_CRLF = b"\r\n"
 
 
 class SandboxExecutor:
@@ -49,22 +51,21 @@ class SandboxExecutor:
     async def execute(
         self, code: str, datasets: Mapping[str, Path], timeout_s: float
     ) -> ExecutionResult:
-        files = []
-        fields = {}
-        for index, (variable, path) in enumerate(datasets.items()):
-            field = f"dataset-{index}"
-            fields[variable] = field
-            # Read off the event loop. Phase 3 can stream large files instead.
-            data = await anyio.Path(path).read_bytes()
-            files.append((field, (f"{field}.parquet", data, "application/vnd.apache.parquet")))
+        fields = {variable: f"dataset-{n}" for n, variable in enumerate(datasets)}
         request = json.dumps({"code": code, "timeout_s": timeout_s, "datasets": fields})
+        body = await _MultipartStream.build(
+            request, [(fields[v], Path(p)) for v, p in datasets.items()]
+        )
 
         try:
             response = await self._http.post(
                 f"{self._url}/v1/execute",
-                data={"request": request},
-                files=files or None,
-                headers={"Authorization": f"Bearer {self._token}"},
+                content=body.chunks(),
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Content-Type": f"multipart/form-data; boundary={body.boundary}",
+                    "Content-Length": str(body.length),
+                },
                 timeout=timeout_s + _OVERHEAD_S,
             )
             response.raise_for_status()
@@ -97,3 +98,58 @@ class SandboxExecutor:
             filename = Path(item.get("filename", "chart.png")).name[:100] or "chart.png"
             artifacts.append(ArtifactFile(filename, content_type, data))
         return artifacts
+
+
+class _MultipartStream:
+    """A multipart/form-data body streamed from disk, with its exact length known upfront.
+
+    Datasets can be hundreds of megabytes; they are never held in memory whole.
+    """
+
+    _CHUNK = 1024 * 1024
+
+    def __init__(self, boundary: str, parts: list[bytes | Path], length: int) -> None:
+        self.boundary = boundary
+        self.length = length
+        self._parts = parts
+
+    @classmethod
+    async def build(cls, request_json: str, files: list[tuple[str, Path]]) -> "_MultipartStream":
+        boundary = uuid.uuid4().hex
+        delimiter = b"--" + boundary.encode() + _CRLF
+        first = (
+            delimiter
+            + b'Content-Disposition: form-data; name="request"'
+            + _CRLF
+            + _CRLF
+            + request_json.encode()
+            + _CRLF
+        )
+        parts: list[bytes | Path] = [first]
+        length = len(first)
+        for field, path in files:
+            disposition = f'form-data; name="{field}"; filename="{field}.parquet"'
+            header = (
+                delimiter
+                + b"Content-Disposition: "
+                + disposition.encode()
+                + _CRLF
+                + b"Content-Type: application/vnd.apache.parquet"
+                + _CRLF
+                + _CRLF
+            )
+            size = (await anyio.Path(path).stat()).st_size
+            parts += [header, path, _CRLF]
+            length += len(header) + size + len(_CRLF)
+        closing = b"--" + boundary.encode() + b"--" + _CRLF
+        parts.append(closing)
+        return cls(boundary, parts, length + len(closing))
+
+    async def chunks(self) -> AsyncIterator[bytes]:
+        for part in self._parts:
+            if isinstance(part, bytes):
+                yield part
+                continue
+            async with await anyio.open_file(part, "rb") as handle:
+                while chunk := await handle.read(self._CHUNK):
+                    yield chunk

@@ -39,6 +39,8 @@ class ExecutorLimits:
     max_output_chars: int
     max_artifacts: int
     max_artifact_bytes: int
+    eager_load_max_bytes: int = 200 * 1024 * 1024
+    """Parquet files up to this size are preloaded as DataFrames; larger ones are SQL-only."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "ExecutorLimits":
@@ -47,6 +49,7 @@ class ExecutorLimits:
             max_output_chars=settings.executor_max_output_chars,
             max_artifacts=settings.executor_max_artifacts,
             max_artifact_bytes=settings.executor_max_artifact_bytes,
+            eager_load_max_bytes=settings.executor_eager_load_max_bytes,
         )
 
 
@@ -67,7 +70,7 @@ try:
     os.kill(-1, signal.SIGKILL)  # every process of this uid except this one
 except ProcessLookupError:
     pass
-for root in ("/tmp", "/var/tmp", "/dev/shm"):
+for root in sys.argv[1:]:
     try:
         entries = list(os.scandir(root))
     except OSError:
@@ -118,8 +121,7 @@ class SubprocessExecutor:
         try:
             return self._run_in(workdir, code, datasets, timeout_s)
         finally:
-            if self._run_as is not None:
-                self._purge(self._run_as)
+            self.purge()
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _run_in(
@@ -140,6 +142,7 @@ class SubprocessExecutor:
                     "cpu_seconds": max(int(timeout_s) + 1, 1),
                     "max_output_chars": self._limits.max_output_chars,
                     "max_artifacts": self._limits.max_artifacts,
+                    "eager_load_max_bytes": self._limits.eager_load_max_bytes,
                 }
             ),
             encoding="utf-8",
@@ -186,10 +189,17 @@ class SubprocessExecutor:
             return {}
         return {"user": self._run_as.uid, "group": self._run_as.gid, "extra_groups": []}
 
-    def _purge(self, run_as: RunAs) -> None:
+    def purge(self) -> None:
+        """Kill every process and delete every file of the code's account (no-op without
+        ``run_as``). Runs after each execution, and at sandbox startup."""
+        if self._run_as is None:
+            return
+        # Every world-writable place the account could have left files, plus our scratch.
+        shared = ("/tmp", "/var/tmp", "/dev/shm")  # noqa: S108  (purged, not used)
+        roots = sorted({*shared, tempfile.gettempdir()})
         try:
             subprocess.run(  # noqa: S603
-                [self._python, "-I", "-c", _PURGE],
+                [self._python, "-I", "-c", _PURGE, *roots],
                 env={"PATH": os.environ.get("PATH", "")},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,

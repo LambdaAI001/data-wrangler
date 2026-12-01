@@ -42,6 +42,46 @@ async def test_runs_code_against_dataset_variables(
     assert result.stdout.strip() == "949278.0"
 
 
+async def test_sql_queries_datasets_by_variable_name(
+    executor: SubprocessExecutor, balance_sheet: Path
+) -> None:
+    code = (
+        "result = sql('SELECT count(*) AS n, max(TRY_CAST(net_worth AS DOUBLE)) AS top "
+        "FROM df_balance')\nprint(int(result['n'][0]), int(result['top'][0]))"
+    )
+
+    result = await executor.execute(code, {"df_balance": balance_sheet}, timeout_s=30)
+
+    assert result.ok, result.error
+    assert result.stdout.strip() == "2 949278"
+
+
+async def test_large_datasets_are_sql_only(balance_sheet: Path) -> None:
+    sql_only = SubprocessExecutor(
+        ExecutorLimits(
+            memory_bytes=LIMITS.memory_bytes,
+            max_output_chars=2_000,
+            max_artifacts=0,
+            max_artifact_bytes=1,
+            eager_load_max_bytes=0,  # every file counts as large
+        )
+    )
+
+    via_sql = await sql_only.execute(
+        "print(sql('SELECT count(*) AS n FROM df_balance')['n'][0])",
+        {"df_balance": balance_sheet},
+        timeout_s=30,
+    )
+    via_pandas = await sql_only.execute(
+        "df_balance['net_worth'].sum()", {"df_balance": balance_sheet}, timeout_s=30
+    )
+
+    assert via_sql.stdout.strip() == "2"
+    assert via_pandas.error is not None
+    assert "too large to load into memory" in via_pandas.error
+    assert "sql(" in via_pandas.error
+
+
 async def test_trailing_expression_is_displayed(executor: SubprocessExecutor) -> None:
     result = await executor.execute("x = 20\nx + 1", {}, timeout_s=30)
     assert result.stdout.strip() == "21"

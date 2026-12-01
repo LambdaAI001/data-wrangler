@@ -16,7 +16,8 @@ FROM python:3.12.16-slim-trixie AS runtime
 # (the same image serves both; see docker-compose.yml).
 RUN groupadd --system bella && useradd --system --gid bella --no-create-home bella && \
     groupadd --system sandbox && \
-    useradd --system --gid sandbox --no-create-home --shell /usr/sbin/nologin sandbox-runner
+    useradd --system --gid sandbox --no-create-home --shell /usr/sbin/nologin sandbox-runner && \
+    mkdir -p /scratch && chmod 0755 /scratch
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" \
     HAYSTACK_TELEMETRY_ENABLED=False \

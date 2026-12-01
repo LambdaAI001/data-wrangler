@@ -95,10 +95,12 @@ class DatasetProcessor:
             ]
             prefix = dataset.original_storage_key.rsplit("/", 1)[0]
             keys = [f"{prefix}/{table_id}.parquet" for table_id in ids]
+            sizes = []
             for table, key in zip(tables, keys, strict=True):
                 await self._storage.upload_file(key, table.parquet_path, PARQUET_CONTENT_TYPE)
+                sizes.append((await anyio.Path(table.parquet_path).stat()).st_size)
 
-        if not await self._publish(dataset_id, tables, ids, keys):
+        if not await self._publish(dataset_id, tables, ids, keys, sizes):
             for key in keys:  # deleted while we worked
                 await self._storage.delete(key)
             return
@@ -110,6 +112,7 @@ class DatasetProcessor:
         tables: list[PreparedTable],
         ids: list[uuid.UUID],
         keys: list[str],
+        sizes: list[int],
     ) -> bool:
         async with self._session_factory() as session:
             dataset = (
@@ -125,6 +128,7 @@ class DatasetProcessor:
                 target.name = _table_name(base_name, table, len(tables))
                 target.sheet_name = table.sheet_name
                 target.parquet_storage_key = key
+                target.parquet_size_bytes = sizes[index]
                 target.row_count = table.row_count
                 target.column_count = table.column_count
                 target.profile = table.profile

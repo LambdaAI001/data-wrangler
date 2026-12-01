@@ -317,6 +317,15 @@ def test_generator_models_come_from_settings(settings: Settings) -> None:
     assert isinstance(single, NvidiaChatGenerator)
 
 
+def test_large_datasets_are_marked_sql_only() -> None:
+    small, big = _dataset("Small"), _dataset("Big")
+    small.parquet_size_bytes, big.parquet_size_bytes = 1_000, 10_000
+
+    views = assign_variables([small, big], eager_load_max_bytes=5_000)
+
+    assert [(v.variable, v.large) for v in views] == [("df_small", False), ("df_big", True)]
+
+
 def test_variable_names_are_unique_valid_and_skip_unready_datasets() -> None:
     datasets = [
         _dataset("Household balance sheet"),

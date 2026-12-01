@@ -92,7 +92,7 @@ class AgentService:
         started = time.perf_counter()
 
         async with _temporary_directory() as workdir:
-            views = assign_variables(datasets)
+            views = assign_variables(datasets, self._settings.executor_eager_load_max_bytes)
             toolbox = AgentToolbox(
                 views,
                 DatasetFiles(self._storage, workdir),

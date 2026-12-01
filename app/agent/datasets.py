@@ -24,9 +24,13 @@ class AgentDataset:
     column_count: int | None
     profile: dict[str, Any]
     parquet_key: str
+    large: bool = False
+    """Too large to preload as a DataFrame; reachable through sql() only."""
 
 
-def assign_variables(datasets: Sequence[Dataset]) -> list[AgentDataset]:
+def assign_variables(
+    datasets: Sequence[Dataset], eager_load_max_bytes: int | None = None
+) -> list[AgentDataset]:
     """Give each ready dataset a unique, valid Python variable name such as ``df_sales``."""
     used: set[str] = set(_RESERVED)
     views = []
@@ -49,6 +53,10 @@ def assign_variables(datasets: Sequence[Dataset]) -> list[AgentDataset]:
                 column_count=dataset.column_count,
                 profile=dataset.profile or {},
                 parquet_key=dataset.parquet_storage_key,
+                large=(
+                    eager_load_max_bytes is not None
+                    and (dataset.parquet_size_bytes or 0) > eager_load_max_bytes
+                ),
             )
         )
     return views

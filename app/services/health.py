@@ -3,7 +3,6 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from typing import cast
 
 import structlog
 from redis.asyncio import Redis

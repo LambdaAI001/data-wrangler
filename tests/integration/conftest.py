@@ -12,13 +12,18 @@ from collections.abc import AsyncIterator
 import pytest
 from alembic import command
 from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.api.deps import get_current_workspace, get_db_session
 from app.core.config import Environment, Settings, get_settings
 from app.db.models import Workspace
+from app.infra.storage import ObjectStorage, create_object_storage
+from app.main import create_app
+from app.services.workspaces import WorkspaceContext
 
 TEST_DATABASE_URL = os.environ.get(
     "BELLA_TEST_DATABASE_URL", "postgresql+asyncpg://bella:bella@localhost:5432/bella_test"
@@ -98,3 +103,31 @@ async def workspace(db_session: AsyncSession) -> Workspace:
     db_session.add(workspace)
     await db_session.flush()
     return workspace
+
+
+@pytest.fixture
+async def storage(integration_settings: Settings) -> AsyncIterator[ObjectStorage]:
+    async with create_object_storage(integration_settings) as object_storage:
+        await object_storage.ensure_bucket()
+        yield object_storage
+
+
+@pytest.fixture
+async def api_client(
+    integration_settings: Settings,
+    db_session: AsyncSession,
+    storage: ObjectStorage,
+    workspace: Workspace,
+) -> AsyncIterator[AsyncClient]:
+    """The real app, wired to the rolled-back test session, real MinIO and `workspace`."""
+    app = create_app(integration_settings)
+    app.state.storage = storage
+
+    async def test_session() -> AsyncIterator[AsyncSession]:
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = test_session
+    app.dependency_overrides[get_current_workspace] = lambda: WorkspaceContext(id=workspace.id)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client

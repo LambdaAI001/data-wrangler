@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     storage_secret_key: SecretStr
     storage_bucket: str = "bella-datasets"
 
+    # Datasets
+    max_upload_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
+    profile_sample_rows: int = Field(default=5, ge=0, le=50)
+
     # Development workspace: every request uses it until authentication arrives in Phase 2.
     dev_workspace_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     dev_workspace_name: str = "Development"

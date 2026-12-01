@@ -1,0 +1,59 @@
+"""Dataset endpoints: upload, list, inspect, delete."""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
+
+from app.api.deps import CurrentWorkspace, DatasetServiceDep
+from app.schemas.datasets import DatasetDetail, DatasetList, DatasetRead, DatasetUploadResponse
+
+router = APIRouter(prefix="/datasets", tags=["datasets"])
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=DatasetUploadResponse)
+async def upload_dataset(
+    workspace: CurrentWorkspace,
+    service: DatasetServiceDep,
+    file: Annotated[UploadFile, File(description="CSV, Excel (.xlsx), JSON or Parquet")],
+    name: Annotated[str | None, Form(max_length=200)] = None,
+) -> DatasetUploadResponse:
+    """Upload a file. Each Excel sheet becomes its own dataset.
+
+    A file that cannot be parsed is still recorded, with status ``failed`` and a reason.
+    """
+    group_id, datasets = await service.upload(workspace, file, name)
+    return DatasetUploadResponse(
+        upload_group_id=group_id,
+        datasets=[DatasetRead.model_validate(dataset) for dataset in datasets],
+    )
+
+
+@router.get("", response_model=DatasetList)
+async def list_datasets(
+    workspace: CurrentWorkspace,
+    service: DatasetServiceDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> DatasetList:
+    items, total = await service.list(workspace, limit=limit, offset=offset)
+    return DatasetList(
+        items=[DatasetRead.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{dataset_id}", response_model=DatasetDetail)
+async def get_dataset(
+    dataset_id: uuid.UUID, workspace: CurrentWorkspace, service: DatasetServiceDep
+) -> DatasetDetail:
+    return DatasetDetail.model_validate(await service.get(workspace, dataset_id))
+
+
+@router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_dataset(
+    dataset_id: uuid.UUID, workspace: CurrentWorkspace, service: DatasetServiceDep
+) -> None:
+    await service.delete(workspace, dataset_id)

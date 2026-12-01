@@ -8,7 +8,10 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.infra.storage import ObjectStore
+from app.repositories.datasets import DatasetRepository
 from app.repositories.workspaces import WorkspaceRepository
+from app.services.datasets import DatasetService
 from app.services.health import HealthChecker, check_database, check_redis
 from app.services.workspaces import WorkspaceContext, resolve_dev_workspace
 
@@ -50,3 +53,19 @@ async def get_current_workspace(session: DbSession, settings: SettingsDep) -> Wo
 
 
 CurrentWorkspace = Annotated[WorkspaceContext, Depends(get_current_workspace)]
+
+
+def get_storage(request: Request) -> ObjectStore:
+    return cast(ObjectStore, request.app.state.storage)
+
+
+StorageDep = Annotated[ObjectStore, Depends(get_storage)]
+
+
+def get_dataset_service(
+    session: DbSession, storage: StorageDep, settings: SettingsDep
+) -> DatasetService:
+    return DatasetService(DatasetRepository(session), storage, session, settings)
+
+
+DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]

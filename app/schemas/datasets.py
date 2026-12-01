@@ -1,0 +1,47 @@
+"""Dataset API models. Storage keys are internal and never exposed."""
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from app.db.models import DatasetStatus
+
+
+class DatasetRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    original_filename: str
+    content_type: str
+    size_bytes: int
+    sheet_name: str | None
+    upload_group_id: uuid.UUID
+    status: DatasetStatus
+    row_count: int | None
+    column_count: int | None
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DatasetDetail(DatasetRead):
+    """Includes the profile (column types, null counts, samples, numeric summary)."""
+
+    profile: dict[str, Any] | None
+
+
+class DatasetList(BaseModel):
+    items: list[DatasetRead]
+    total: int
+    limit: int
+    offset: int
+
+
+class DatasetUploadResponse(BaseModel):
+    """An upload yields one dataset per table: several for a multi-sheet workbook."""
+
+    upload_group_id: uuid.UUID
+    datasets: list[DatasetRead]

@@ -22,7 +22,7 @@ def settings() -> Settings:
         log_json=False,
         database_url=SecretStr("postgresql+asyncpg://bella:bella@localhost:5432/bella_test"),
         redis_url=SecretStr("redis://localhost:6379/1"),
-        storage_endpoint_url="http://localhost:8333",
+        storage_endpoint_url="http://localhost:9000",
         storage_access_key=SecretStr("test-access-key"),
         storage_secret_key=SecretStr("test-secret-key"),
         health_check_timeout_s=0.2,

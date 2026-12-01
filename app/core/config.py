@@ -62,6 +62,12 @@ class Settings(BaseSettings):
     executor_max_artifacts: int = Field(default=5, ge=0)
     executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
 
+    # Rate limits, per user (0 disables a limit)
+    rate_limit_requests_per_minute: int = Field(default=300, ge=0)
+    rate_limit_messages_per_minute: int = Field(default=10, ge=0)
+    rate_limit_messages_per_day: int = Field(default=500, ge=0)
+    rate_limit_uploads_per_hour: int = Field(default=60, ge=0)
+
     # Authentication (OIDC access tokens from Keycloak)
     auth_issuer: str = "http://localhost:8080/realms/bella"
     auth_jwks_url: str | None = None

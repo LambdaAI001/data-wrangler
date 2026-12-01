@@ -7,7 +7,7 @@ from typing import Any
 
 import anyio
 import structlog
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import (
@@ -16,6 +16,7 @@ from app.api.deps import (
     ConversationUser,
     SettingsDep,
     TurnRunnerDep,
+    limit_messages,
 )
 from app.api.sse import SSE_HEADERS, StreamItem, event_stream
 from app.schemas.conversations import (
@@ -73,6 +74,7 @@ async def get_conversation(
     response_class=StreamingResponse,
     description=_STREAM_DESCRIPTION,
     responses={200: {"content": {"text/event-stream": {}}}},
+    dependencies=[Depends(limit_messages)],
 )
 async def post_message(
     conversation_id: uuid.UUID,

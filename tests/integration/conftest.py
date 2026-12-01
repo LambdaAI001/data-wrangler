@@ -32,6 +32,7 @@ from app.db.models import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.db.session import create_session_factory
 from app.executor import CodeExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
+from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStorage, create_object_storage
 from app.main import create_app
 from app.services.artifacts import ArtifactService
@@ -225,6 +226,7 @@ class LiveApp:
         *,
         as_user: User | None = None,
         workspace_id: uuid.UUID | object | None = LIVE_WORKSPACE,
+        rate_limiter: RateLimiter | None = None,
     ) -> AsyncIterator[AsyncClient]:
         """``as_user`` need not exist yet (first login); ``workspace_id=None`` sends no
         X-Workspace-ID header."""
@@ -244,6 +246,7 @@ class LiveApp:
         )
         app.state.background = self.background
         app.state.token_verifier = TokenVerifier(StaticKeys(), self.settings)
+        app.state.rate_limiter = rate_limiter
         transport = ASGITransport(app=app, raise_app_exceptions=False)
         selected = self.workspace_id if workspace_id is LIVE_WORKSPACE else workspace_id
         headers = auth_headers(

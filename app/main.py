@@ -23,6 +23,7 @@ from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.db.session import create_engine, create_session_factory
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.cache import create_redis
+from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStorage, create_object_storage
 from app.services.artifacts import ArtifactService
 from app.services.background import BackgroundTasks
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         redis = create_redis(settings)
         stack.push_async_callback(redis.aclose)
+        app.state.rate_limiter = RateLimiter(redis)
 
         storage = await stack.enter_async_context(create_object_storage(settings))
         if settings.environment is Environment.LOCAL:

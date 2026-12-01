@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.auth.permissions import Permission
 from app.auth.tokens import Principal, TokenVerifier
 from app.core.config import Settings
-from app.core.errors import AuthenticationError
+from app.core.errors import AuthenticationError, TooManyRequestsError
 from app.db.models import User
+from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStore
 from app.repositories.datasets import DatasetRepository
 from app.services.artifacts import ArtifactService
@@ -78,6 +79,44 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+class RateLimit:
+    """Dependency enforcing per-user limits; each is ``(settings field, window seconds)``."""
+
+    def __init__(self, bucket: str, *limits: tuple[str, int]) -> None:
+        self.bucket = bucket
+        self.limits = limits
+
+    async def __call__(self, request: Request, user: CurrentUser) -> None:
+        limiter = cast(RateLimiter | None, getattr(request.app.state, "rate_limiter", None))
+        if limiter is None:
+            return
+        settings = cast(Settings, request.app.state.settings)
+        for field, window_s in self.limits:
+            limit = int(getattr(settings, field))
+            if limit <= 0:
+                continue
+            decision = await limiter.hit(
+                f"{self.bucket}:{window_s}", str(user.id), limit=limit, window_s=window_s
+            )
+            if not decision.allowed:
+                structlog.get_logger(__name__).info(
+                    "rate_limited", bucket=self.bucket, window_s=window_s
+                )
+                raise TooManyRequestsError(
+                    "Too many requests. Please slow down.", retry_after_s=decision.retry_after_s
+                )
+
+
+limit_requests = RateLimit("requests", ("rate_limit_requests_per_minute", 60))
+# Questions spend LLM tokens and sandbox time; uploads spend storage and CPU.
+limit_messages = RateLimit(
+    "messages",
+    ("rate_limit_messages_per_minute", 60),
+    ("rate_limit_messages_per_day", 86_400),
+)
+limit_uploads = RateLimit("uploads", ("rate_limit_uploads_per_hour", 3_600))
 
 
 def get_workspace_service(session: DbSession) -> WorkspaceService:

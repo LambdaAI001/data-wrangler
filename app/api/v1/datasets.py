@@ -3,15 +3,20 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 
-from app.api.deps import DatasetReader, DatasetServiceDep, DatasetWriter
+from app.api.deps import DatasetReader, DatasetServiceDep, DatasetWriter, limit_uploads
 from app.schemas.datasets import DatasetDetail, DatasetList, DatasetRead, DatasetUploadResponse
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_model=DatasetUploadResponse)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=DatasetUploadResponse,
+    dependencies=[Depends(limit_uploads)],
+)
 async def upload_dataset(
     workspace: DatasetWriter,
     service: DatasetServiceDep,

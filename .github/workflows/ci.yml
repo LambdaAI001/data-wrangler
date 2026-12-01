@@ -26,8 +26,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - name: Start Postgres and MinIO
-        run: docker compose up -d --build --wait postgres minio
+      - name: Start Postgres, Redis and MinIO
+        run: docker compose up -d --build --wait postgres redis minio
       - run: uv run pytest -m integration
       - if: failure()
         run: docker compose logs

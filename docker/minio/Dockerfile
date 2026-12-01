@@ -14,7 +14,8 @@ FROM alpine:3.21
 
 # Install curl for docker healthcheck
 RUN apk add --no-cache ca-certificates curl && \
-    addgroup -S minio && adduser -S minio -G minio
+    addgroup -S minio && adduser -S minio -G minio && \
+    mkdir -p /data && chown -R minio:minio /data
 
 COPY --from=builder /go/bin/minio /usr/bin/minio
 

@@ -83,8 +83,11 @@ class ObjectStorage:
 
     async def stream(self, key: str) -> AsyncIterator[bytes]:
         response = await self._client.get_object(Bucket=self._bucket, Key=key)
-        async with response["Body"] as body:
-            while chunk := await body.read(_STREAM_CHUNK_BYTES):
+        body = response["Body"]
+        # `async with` releases the connection; iterate the StreamingBody itself, because
+        # entering it yields the raw aiohttp response, whose read() takes no size.
+        async with body:
+            async for chunk in body.iter_chunks(_STREAM_CHUNK_BYTES):
                 yield chunk
 
     async def delete(self, key: str) -> None:

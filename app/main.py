@@ -3,11 +3,14 @@
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+import anyio
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.agent.llm import build_chat_generator
+from app.agent.service import AgentService
 from app.api.health import router as health_router
 from app.api.v1.router import api_router
 from app.core.config import Environment, Settings, get_settings
@@ -15,8 +18,12 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.db.session import create_engine, create_session_factory
+from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.cache import create_redis
 from app.infra.storage import ObjectStorage, create_object_storage
+from app.services.artifacts import ArtifactService
+from app.services.background import BackgroundTasks
+from app.services.turns import TurnRunner
 
 logger = structlog.get_logger(__name__)
 
@@ -36,14 +43,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.environment is Environment.LOCAL:
             await _bootstrap_local_storage(storage)
 
+        session_factory = create_session_factory(engine)
+        generator = build_chat_generator(settings)
+        if generator is None:
+            logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")
+        else:
+            stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
+        executor = SubprocessExecutor(ExecutorLimits.from_settings(settings))
+        artifact_service = ArtifactService(session_factory, storage)
+
         app.state.engine = engine
-        app.state.session_factory = create_session_factory(engine)
+        app.state.session_factory = session_factory
         app.state.redis = redis
         app.state.storage = storage
+        app.state.artifact_service = artifact_service
+        app.state.turn_runner = TurnRunner(
+            session_factory,
+            AgentService(settings, generator, executor, storage),
+            artifact_service,
+            settings,
+        )
+
+        # Entered last, so on shutdown agent runs finish (or are cancelled) before the
+        # database and storage clients above are closed.
+        task_group = await stack.enter_async_context(anyio.create_task_group())
+        background = BackgroundTasks(task_group)
+        app.state.background = background
 
         logger.info("application_started", version=__version__, environment=settings.environment)
         yield
-        logger.info("application_stopping")
+        logger.info("application_stopping", running_turns=background.active)
+        await background.shutdown(settings.shutdown_grace_s)
 
 
 async def _bootstrap_local_storage(storage: ObjectStorage) -> None:

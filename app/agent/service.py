@@ -69,6 +69,10 @@ class AgentService:
         self._executor = executor
         self._storage = storage
 
+    @property
+    def available(self) -> bool:
+        return self._generator is not None
+
     async def answer(
         self,
         question: str,

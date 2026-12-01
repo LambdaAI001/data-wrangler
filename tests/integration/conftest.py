@@ -7,22 +7,34 @@ exercised too. Each test runs inside a transaction that is rolled back afterward
 
 import asyncio
 import os
+import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
+import anyio
 import pytest
 from alembic import command
 from alembic.config import Config
+from haystack.components.generators.chat.types import ChatGenerator
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sqlalchemy import make_url, text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.service import AgentService
 from app.api.deps import get_current_workspace, get_db_session
 from app.core.config import Environment, Settings, get_settings
 from app.db.models import Workspace
+from app.db.session import create_session_factory
+from app.executor import CodeExecutor
+from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.storage import ObjectStorage, create_object_storage
 from app.main import create_app
+from app.services.artifacts import ArtifactService
+from app.services.background import BackgroundTasks
+from app.services.turns import TurnRunner
 from app.services.workspaces import WorkspaceContext
 
 TEST_DATABASE_URL = os.environ.get(
@@ -131,3 +143,65 @@ async def api_client(
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+@dataclass
+class LiveApp:
+    """The app with real commits (agent runs use their own sessions), Postgres and MinIO.
+
+    ``client(generator, executor)`` builds an HTTP client whose agent uses the given
+    (scripted) chat generator, so the NVIDIA API is never called.
+    """
+
+    settings: Settings
+    session_factory: async_sessionmaker[AsyncSession]
+    storage: ObjectStorage
+    background: BackgroundTasks
+    workspace_id: uuid.UUID
+
+    @asynccontextmanager
+    async def client(
+        self, generator: ChatGenerator | None, executor: CodeExecutor | None = None
+    ) -> AsyncIterator[AsyncClient]:
+        app = create_app(self.settings)
+        artifact_service = ArtifactService(self.session_factory, self.storage)
+        agent = AgentService(
+            self.settings,
+            generator,
+            executor or SubprocessExecutor(ExecutorLimits.from_settings(self.settings)),
+            self.storage,
+        )
+        app.state.session_factory = self.session_factory
+        app.state.storage = self.storage
+        app.state.artifact_service = artifact_service
+        app.state.turn_runner = TurnRunner(
+            self.session_factory, agent, artifact_service, self.settings
+        )
+        app.state.background = self.background
+        app.dependency_overrides[get_current_workspace] = lambda: WorkspaceContext(
+            id=self.workspace_id
+        )
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+            yield http_client
+
+
+@pytest.fixture
+async def live(
+    integration_settings: Settings, migrated_database: str, storage: ObjectStorage
+) -> AsyncIterator[LiveApp]:
+    engine = create_async_engine(migrated_database, poolclass=NullPool)
+    session_factory = create_session_factory(engine)
+    async with session_factory() as session:
+        workspace = Workspace(name="Live workspace")
+        session.add(workspace)
+        await session.commit()
+    try:
+        async with anyio.create_task_group() as task_group:
+            background = BackgroundTasks(task_group)
+            yield LiveApp(integration_settings, session_factory, storage, background, workspace.id)
+            await background.shutdown(grace_s=30)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(text("TRUNCATE workspaces CASCADE"))
+        await engine.dispose()

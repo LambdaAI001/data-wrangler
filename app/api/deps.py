@@ -11,8 +11,12 @@ from app.core.config import Settings
 from app.infra.storage import ObjectStore
 from app.repositories.datasets import DatasetRepository
 from app.repositories.workspaces import WorkspaceRepository
+from app.services.artifacts import ArtifactService
+from app.services.background import BackgroundTasks
+from app.services.conversations import ConversationService
 from app.services.datasets import DatasetService
 from app.services.health import HealthChecker, check_database, check_redis
+from app.services.turns import TurnRunner
 from app.services.workspaces import WorkspaceContext, resolve_dev_workspace
 
 
@@ -69,3 +73,25 @@ def get_dataset_service(
 
 
 DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]
+
+
+def get_conversation_service(session: DbSession, settings: SettingsDep) -> ConversationService:
+    return ConversationService(session, settings)
+
+
+def get_turn_runner(request: Request) -> TurnRunner:
+    return cast(TurnRunner, request.app.state.turn_runner)
+
+
+def get_background(request: Request) -> BackgroundTasks:
+    return cast(BackgroundTasks, request.app.state.background)
+
+
+def get_artifact_service(request: Request) -> ArtifactService:
+    return cast(ArtifactService, request.app.state.artifact_service)
+
+
+ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
+TurnRunnerDep = Annotated[TurnRunner, Depends(get_turn_runner)]
+BackgroundDep = Annotated[BackgroundTasks, Depends(get_background)]
+ArtifactServiceDep = Annotated[ArtifactService, Depends(get_artifact_service)]

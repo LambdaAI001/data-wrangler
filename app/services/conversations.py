@@ -1,0 +1,160 @@
+"""Conversations: creation, reading, and starting a turn (saving the user's message)."""
+
+import uuid
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import structlog
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent.service import HistoryMessage
+from app.core.config import Settings
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
+from app.repositories.conversations import ConversationRepository
+from app.repositories.datasets import DatasetRepository
+from app.services.workspaces import WorkspaceContext
+
+logger = structlog.get_logger(__name__)
+
+_TITLE_CHARS = 80
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationView:
+    conversation: Conversation
+    dataset_ids: list[uuid.UUID]
+    messages: Sequence[Message] = ()
+    artifacts_by_message: dict[uuid.UUID, list[uuid.UUID]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """Everything a background agent run needs; plain data, safe to use after the request."""
+
+    workspace_id: uuid.UUID
+    conversation_id: uuid.UUID
+    user_message_id: uuid.UUID
+    assistant_position: int
+    question: str
+    history: list[HistoryMessage]
+    datasets: list[Dataset]
+
+
+class ConversationService:
+    def __init__(self, session: AsyncSession, settings: Settings) -> None:
+        self._session = session
+        self._conversations = ConversationRepository(session)
+        self._datasets = DatasetRepository(session)
+        self._settings = settings
+
+    async def create(
+        self, workspace: WorkspaceContext, title: str | None, dataset_ids: Sequence[uuid.UUID]
+    ) -> ConversationView:
+        wanted = list(dict.fromkeys(dataset_ids))  # de-duplicate, keep order
+        if wanted:
+            found = await self._datasets.list(workspace.id, limit=len(wanted), offset=0, ids=wanted)
+            missing = sorted(set(wanted) - {d.id for d in found}, key=str)
+            if missing:
+                raise NotFoundError(
+                    "One or more datasets were not found.",
+                    details={"dataset_ids": [str(m) for m in missing]},
+                )
+        conversation = Conversation(workspace_id=workspace.id, title=title)
+        self._conversations.add(conversation)
+        await self._conversations.flush()
+        await self._conversations.set_datasets(conversation.id, wanted)
+        await self._session.commit()
+        return ConversationView(conversation, wanted)
+
+    async def get(
+        self, workspace: WorkspaceContext, conversation_id: uuid.UUID
+    ) -> ConversationView:
+        conversation = await self._get(workspace, conversation_id)
+        artifacts: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+        for artifact in await self._conversations.artifacts(conversation.id):
+            if artifact.message_id is not None:
+                artifacts[artifact.message_id].append(artifact.id)
+        return ConversationView(
+            conversation,
+            await self._conversations.dataset_ids(conversation.id),
+            await self._conversations.messages(conversation.id),
+            dict(artifacts),
+        )
+
+    async def start_turn(
+        self, workspace: WorkspaceContext, conversation_id: uuid.UUID, content: str
+    ) -> Turn:
+        """Save the user's message and gather what the agent needs to answer it.
+
+        Only one answer per conversation is generated at a time. A pending turn older than
+        the run timeout is treated as abandoned (e.g. the server restarted) and unblocks.
+        """
+        question = content.strip()
+        if not question:
+            raise BadRequestError("The message is empty.")
+        if len(question) > self._settings.message_max_chars:
+            raise BadRequestError(
+                "The message is too long.",
+                details={"max_chars": self._settings.message_max_chars},
+            )
+        conversation = await self._get(workspace, conversation_id)
+        history_rows = list(await self._conversations.messages(conversation.id))
+        if history_rows and self._awaiting_answer(history_rows[-1]):
+            raise ConflictError("An answer is still being generated for this conversation.")
+
+        position = history_rows[-1].position + 1 if history_rows else 0
+        message = Message(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            position=position,
+            role=MessageRole.USER,
+            content=question,
+        )
+        self._conversations.add_message(message)
+        if conversation.title is None:
+            conversation.title = question[:_TITLE_CHARS]
+        try:
+            await self._session.commit()
+        except IntegrityError as exc:  # a concurrent request took this position
+            await self._session.rollback()
+            raise ConflictError(
+                "An answer is still being generated for this conversation."
+            ) from exc
+
+        scoped = await self._conversations.dataset_ids(conversation.id)
+        datasets = await self._datasets.list(
+            workspace.id,
+            limit=self._settings.agent_max_datasets,
+            offset=0,
+            status=DatasetStatus.READY,
+            ids=scoped or None,
+        )
+        return Turn(
+            workspace_id=workspace.id,
+            conversation_id=conversation.id,
+            user_message_id=message.id,
+            assistant_position=position + 1,
+            question=question,
+            history=[
+                HistoryMessage(row.role.value, row.content)
+                for row in history_rows
+                if row.content and row.error_message is None
+            ],
+            datasets=list(datasets),
+        )
+
+    async def _get(self, workspace: WorkspaceContext, conversation_id: uuid.UUID) -> Conversation:
+        conversation = await self._conversations.get(workspace.id, conversation_id)
+        if conversation is None:
+            raise NotFoundError("Conversation not found.")
+        return conversation
+
+    def _awaiting_answer(self, last: Message) -> bool:
+        if last.role is not MessageRole.USER:
+            return False
+        age = datetime.now(UTC) - last.created_at
+        return age < timedelta(seconds=self._settings.agent_run_timeout_s)

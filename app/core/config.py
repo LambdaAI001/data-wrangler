@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     cors_origins: list[str] = Field(default_factory=list)
     health_check_timeout_s: float = Field(default=2.0, gt=0)
+    shutdown_grace_s: float = Field(default=30.0, ge=0)
 
     # PostgreSQL
     database_url: SecretStr
@@ -80,6 +81,12 @@ class Settings(BaseSettings):
     agent_max_steps: int = Field(default=20, ge=1)
     agent_history_messages: int = Field(default=20, ge=0)
     agent_tool_result_max_chars: int = Field(default=8_000, ge=500)
+    agent_run_timeout_s: float = Field(default=600.0, gt=0)
+    agent_max_datasets: int = Field(default=50, ge=1)
+
+    # Conversations
+    message_max_chars: int = Field(default=10_000, ge=1)
+    sse_heartbeat_s: float = Field(default=15.0, gt=0)
 
     @property
     def is_production(self) -> bool:

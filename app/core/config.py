@@ -53,6 +53,10 @@ class Settings(BaseSettings):
 
     # Datasets
     max_upload_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
+    max_request_body_bytes: int = Field(default=1024 * 1024, gt=0)
+    """Limit for every non-upload request body (JSON)."""
+    max_xlsx_uncompressed_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
+    max_xlsx_entries: int = Field(default=10_000, gt=0)
     profile_sample_rows: int = Field(default=5, ge=0, le=50)
 
     # Code execution (see app/executor/subprocess.py: not a security boundary)

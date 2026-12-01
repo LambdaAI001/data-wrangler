@@ -98,14 +98,36 @@ async def test_workbook_sheets_share_original_and_group(harness: Harness) -> Non
 
 
 async def test_unparseable_file_is_recorded_as_failed(harness: Harness) -> None:
+    # Passes the content check (zip signature) but is a truncated archive.
     _, [dataset] = await harness.service.upload(
-        WORKSPACE, FakeIncomingFile("broken.xlsx", b"not really excel")
+        WORKSPACE, FakeIncomingFile("broken.xlsx", b"PK\x03\x04 truncated archive")
     )
 
     assert dataset.status is DatasetStatus.FAILED
     assert dataset.error_message == "Could not read the file as XLSX."
     assert dataset.parquet_storage_key is None
     assert dataset.original_storage_key in harness.storage.objects
+
+
+@pytest.mark.parametrize(
+    ("filename", "data"),
+    [
+        ("renamed.xlsx", b"a,b\n1,2\n"),
+        ("renamed.csv", b"MZ\x90\x00\x03 binary executable"),
+        ("renamed.parquet", b"not parquet at all"),
+    ],
+)
+async def test_content_must_match_extension(harness: Harness, filename: str, data: bytes) -> None:
+    with pytest.raises(UnsupportedMediaTypeError, match="content does not match"):
+        await harness.service.upload(WORKSPACE, FakeIncomingFile(filename, data))
+    assert harness.storage.objects == {}
+
+
+async def test_control_characters_are_stripped_from_filenames(harness: Harness) -> None:
+    _, [dataset] = await harness.service.upload(
+        WORKSPACE, FakeIncomingFile("sales\r\n\x1b[31m.csv", CSV, "text/csv")
+    )
+    assert dataset.original_filename == "sales[31m.csv"
 
 
 async def test_invalid_upload_stores_nothing(harness: Harness) -> None:

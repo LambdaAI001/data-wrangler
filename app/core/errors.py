@@ -92,7 +92,7 @@ class ErrorResponse(BaseModel):
     error: ErrorBody
 
 
-def _error_response(
+def error_response(
     status_code: int,
     code: str,
     message: str,
@@ -110,7 +110,7 @@ def _error_response(
 
 async def _handle_app_error(_: Request, exc: Exception) -> JSONResponse:
     error = cast(AppError, exc)
-    response = _error_response(error.status_code, error.code, error.message, error.details)
+    response = error_response(error.status_code, error.code, error.message, error.details)
     if error.headers:
         response.headers.update(error.headers)
     return response
@@ -119,7 +119,7 @@ async def _handle_app_error(_: Request, exc: Exception) -> JSONResponse:
 async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:
     error = cast(StarletteHTTPException, exc)
     phrase = HTTPStatus(error.status_code).phrase
-    return _error_response(
+    return error_response(
         error.status_code,
         code=phrase.lower().replace(" ", "_"),
         message=str(error.detail) if error.detail else phrase,
@@ -128,7 +128,7 @@ async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:
 
 async def _handle_validation_error(_: Request, exc: Exception) -> JSONResponse:
     error = cast(RequestValidationError, exc)
-    return _error_response(
+    return error_response(
         HTTPStatus.UNPROCESSABLE_ENTITY,
         code="validation_error",
         message="The request is invalid.",
@@ -140,7 +140,7 @@ async def _handle_unexpected_error(_: Request, exc: Exception) -> JSONResponse:
     logger.exception("unhandled_error", error_type=type(exc).__name__)
     # Starlette runs this handler outside the middleware stack, so the
     # request-ID header has to be added here.
-    return _error_response(
+    return error_response(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         code="internal_error",
         message="An unexpected error occurred.",

@@ -99,10 +99,34 @@ def validate_upload(
     return file_format, extension
 
 
+def check_content(head: bytes, tail: bytes, file_format: FileFormat, extension: str) -> None:
+    """Refuse files whose bytes do not match their extension (e.g. a binary renamed .csv).
+
+    ``head`` is the start of the file (up to 64 KiB); ``tail`` its last 4 bytes.
+    """
+    match file_format:
+        case FileFormat.XLSX:
+            ok = head.startswith(b"PK\x03\x04")  # .xlsx is a zip archive
+        case FileFormat.PARQUET:
+            ok = head.startswith(b"PAR1") and tail == b"PAR1"
+        case FileFormat.CSV | FileFormat.JSON:
+            ok = b"\x00" not in head  # text files never contain NUL bytes
+    if not ok:
+        raise UnsupportedMediaTypeError(f"The file's content does not match its {extension} type.")
+
+
 def prepare_tables(
-    source: BinaryIO, file_format: FileFormat, output_dir: Path, sample_rows: int
+    source: BinaryIO,
+    file_format: FileFormat,
+    output_dir: Path,
+    sample_rows: int,
+    *,
+    xlsx_max_uncompressed_bytes: int = 512 * 1024 * 1024,
+    xlsx_max_entries: int = 10_000,
 ) -> list[PreparedTable]:
     """Read ``source``, write each table as Parquet into ``output_dir``, and profile it."""
+    if file_format is FileFormat.XLSX:
+        _check_workbook_size(source, xlsx_max_uncompressed_bytes, xlsx_max_entries)
     tables = _read_tables(source, file_format)
     prepared = []
     for index, (sheet_name, frame) in enumerate(tables):
@@ -119,6 +143,20 @@ def prepare_tables(
             )
         )
     return prepared
+
+
+def _check_workbook_size(source: BinaryIO, max_bytes: int, max_entries: int) -> None:
+    """Guard against zip bombs: a small .xlsx can expand to gigabytes when opened."""
+    source.seek(0)
+    try:
+        with zipfile.ZipFile(source) as archive:
+            entries = archive.infolist()
+    except zipfile.BadZipFile as exc:
+        raise IngestionError("Could not read the file as XLSX.") from exc
+    finally:
+        source.seek(0)
+    if len(entries) > max_entries or sum(e.file_size for e in entries) > max_bytes:
+        raise IngestionError("The workbook is too large to process when uncompressed.")
 
 
 def _read_tables(

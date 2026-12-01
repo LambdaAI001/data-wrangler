@@ -16,6 +16,7 @@ from app.api.health import router as health_router
 from app.api.v1.router import api_router
 from app.auth.jwks import JwksClient
 from app.auth.tokens import TokenVerifier
+from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.config import Environment, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -110,6 +111,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
+    # Innermost: inside CORS, so even a 413 carries CORS headers for browsers.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        default_limit=settings.max_request_body_bytes,
+        upload_path=f"{settings.api_v1_prefix}/datasets",
+        # Multipart framing and the optional name field add a little to the file itself.
+        upload_limit=settings.max_upload_bytes + 64 * 1024,
+    )
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

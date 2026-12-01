@@ -5,6 +5,7 @@ conversion to background workers, which is why datasets carry a status.
 """
 
 import functools
+import re
 import shutil
 import tempfile
 import uuid
@@ -25,6 +26,7 @@ from app.services.ingestion import (
     FileFormat,
     IngestionError,
     PreparedTable,
+    check_content,
     prepare_tables,
     validate_upload,
 )
@@ -34,6 +36,7 @@ logger = structlog.get_logger(__name__)
 
 PARQUET_CONTENT_TYPE = "application/vnd.apache.parquet"
 _GENERIC_FAILURE = "The file could not be processed."
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class IncomingFile(Protocol):
@@ -107,11 +110,14 @@ class DatasetService:
         A file that cannot be parsed still produces a Dataset, with status ``failed`` and a
         user-safe error message, so the user can see what happened to their upload.
         """
-        filename = Path(file.filename or "").name  # drop any client-supplied directories
+        # Drop client-supplied directories and control characters.
+        filename = _CONTROL_CHARS.sub("", Path(file.filename or "").name)
         size = file.size if file.size is not None else await _measure(file)
         file_format, extension = validate_upload(
             filename, file.content_type, size, self._settings.max_upload_bytes
         )
+        head, tail = await anyio.to_thread.run_sync(_head_and_tail, file.file)
+        check_content(head, tail, file_format, extension)
         content_type = (file.content_type or "application/octet-stream").split(";")[0].strip()
 
         group_id = uuid.uuid4()
@@ -210,7 +216,15 @@ class DatasetService:
         await file.seek(0)
         try:
             return await anyio.to_thread.run_sync(
-                prepare_tables, file.file, file_format, workdir, self._settings.profile_sample_rows
+                functools.partial(
+                    prepare_tables,
+                    file.file,
+                    file_format,
+                    workdir,
+                    self._settings.profile_sample_rows,
+                    xlsx_max_uncompressed_bytes=self._settings.max_xlsx_uncompressed_bytes,
+                    xlsx_max_entries=self._settings.max_xlsx_entries,
+                )
             )
         except IngestionError:
             raise
@@ -265,6 +279,16 @@ def _table_name(base_name: str, table: PreparedTable, table_count: int) -> str:
     if table.sheet_name is None or (table_count == 1 and table.sheet_name.lower() == "sheet1"):
         return base_name
     return f"{base_name} - {table.sheet_name}"[:255]
+
+
+def _head_and_tail(handle: BinaryIO) -> tuple[bytes, bytes]:
+    handle.seek(0)
+    head = handle.read(64 * 1024)
+    handle.seek(0, 2)
+    handle.seek(max(handle.tell() - 4, 0))
+    tail = handle.read(4)
+    handle.seek(0)
+    return head, tail
 
 
 async def _measure(file: IncomingFile) -> int:

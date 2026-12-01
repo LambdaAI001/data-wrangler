@@ -166,6 +166,20 @@ def test_unreadable_file_raises_user_safe_error(
         _prepare(data, file_format, tmp_path)
 
 
+def test_workbook_that_expands_too_much_is_refused(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    pd.DataFrame({"a": range(5_000)}).to_excel(buffer, index=False)
+
+    with pytest.raises(IngestionError, match="too large"):
+        prepare_tables(
+            io.BytesIO(buffer.getvalue()),
+            FileFormat.XLSX,
+            tmp_path,
+            sample_rows=1,
+            xlsx_max_uncompressed_bytes=10_000,  # far below the sheet's expanded size
+        )
+
+
 def test_header_only_csv_has_no_data(tmp_path: Path) -> None:
     with pytest.raises(IngestionError, match="no data"):
         _prepare(b"a,b\n", FileFormat.CSV, tmp_path)

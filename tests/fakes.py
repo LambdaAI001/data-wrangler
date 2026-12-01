@@ -1,14 +1,17 @@
-"""In-memory stand-ins for storage and repositories, shared by unit tests."""
+"""In-memory stand-ins for storage, repositories, the LLM and the executor."""
 
 import io
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import anyio
+from haystack import component
+from haystack.dataclasses import ChatMessage, ToolCall
 
 from app.db.models import Dataset, DatasetStatus
+from app.executor import ExecutionResult
 from app.infra.storage import AsyncReadable
 
 
@@ -29,6 +32,10 @@ class FakeStorage:
         if self.fail_on_upload_file:
             raise ConnectionError("storage unavailable")
         self.objects[key] = await anyio.Path(path).read_bytes()
+        self.content_types[key] = content_type
+
+    async def upload_bytes(self, key: str, data: bytes, content_type: str) -> None:
+        self.objects[key] = data
         self.content_types[key] = content_type
 
     async def download_file(self, key: str, path: Path) -> None:
@@ -128,3 +135,65 @@ class FakeDatasetRecords:
 
     async def delete(self, dataset: Dataset) -> None:
         self.rows.pop(dataset.id, None)
+
+
+@component
+class ScriptedChatGenerator:
+    """Replays scripted replies in order; an Exception in the script is raised instead."""
+
+    def __init__(self, replies: Sequence[ChatMessage | Exception]) -> None:
+        self._replies = list(replies)
+        self.calls: list[list[ChatMessage]] = []
+
+    @component.output_types(replies=list[ChatMessage])
+    def run(
+        self,
+        messages: list[ChatMessage],
+        generation_kwargs: dict[str, Any] | None = None,
+        tools: Any = None,
+        streaming_callback: Any = None,
+    ) -> dict[str, list[ChatMessage]]:
+        self.calls.append(list(messages))
+        if not self._replies:
+            raise AssertionError("the scripted generator ran out of replies")
+        reply = self._replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return {"replies": [reply]}
+
+    @component.output_types(replies=list[ChatMessage])
+    async def run_async(
+        self,
+        messages: list[ChatMessage],
+        generation_kwargs: dict[str, Any] | None = None,
+        tools: Any = None,
+        streaming_callback: Any = None,
+    ) -> dict[str, list[ChatMessage]]:
+        return self.run(messages, generation_kwargs, tools, streaming_callback)
+
+
+def tool_call(tool: str, model: str = "test-model", **arguments: Any) -> ChatMessage:
+    return ChatMessage.from_assistant(
+        tool_calls=[ToolCall(tool_name=tool, arguments=arguments, id=uuid.uuid4().hex)],
+        meta={"model": model, "usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+    )
+
+
+def answer(text: str, model: str = "test-model") -> ChatMessage:
+    return ChatMessage.from_assistant(
+        text, meta={"model": model, "usage": {"prompt_tokens": 20, "completion_tokens": 7}}
+    )
+
+
+class FakeExecutor:
+    """Returns scripted results and records what it was asked to run."""
+
+    def __init__(self, *results: ExecutionResult) -> None:
+        self._results = list(results)
+        self.calls: list[tuple[str, dict[str, Path]]] = []
+
+    async def execute(
+        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+    ) -> ExecutionResult:
+        self.calls.append((code, dict(datasets)))
+        return self._results.pop(0) if self._results else ExecutionResult(stdout="")

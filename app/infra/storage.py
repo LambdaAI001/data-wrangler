@@ -28,6 +28,8 @@ class ObjectStore(Protocol):
 
     async def upload_file(self, key: str, path: Path, content_type: str) -> None: ...
 
+    async def upload_bytes(self, key: str, data: bytes, content_type: str) -> None: ...
+
     async def download_file(self, key: str, path: Path) -> None: ...
 
     def stream(self, key: str) -> AsyncIterator[bytes]: ...
@@ -69,6 +71,11 @@ class ObjectStorage:
     async def upload_file(self, key: str, path: Path, content_type: str) -> None:
         await self._client.upload_file(
             str(path), self._bucket, key, ExtraArgs={"ContentType": content_type}
+        )
+
+    async def upload_bytes(self, key: str, data: bytes, content_type: str) -> None:
+        await self._client.put_object(
+            Bucket=self._bucket, Key=key, Body=data, ContentType=content_type
         )
 
     async def download_file(self, key: str, path: Path) -> None:

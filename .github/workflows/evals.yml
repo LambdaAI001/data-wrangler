@@ -1,0 +1,43 @@
+name: Evals
+
+# Asks the real model the golden questions in tests/evals and scores the answers. It
+# spends LLM tokens and Actions minutes, so it runs weekly and on demand, not on every
+# push. Needs the repository secret NVIDIA_API_KEY.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Case ids to run, space-separated (empty: all)"
+        required: false
+        default: ""
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run evals
+        env:
+          BELLA_NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          CASES: ${{ github.event.inputs.cases }}
+        run: |
+          if [ -z "$BELLA_NVIDIA_API_KEY" ]; then
+            echo "::warning::NVIDIA_API_KEY secret is not set; skipping evals."
+            exit 0
+          fi
+          args=()
+          for c in $CASES; do args+=(--case "$c"); done
+          uv run python -m tests.evals.run --out evals-report "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-report
+          path: evals-report/
+          if-no-files-found: ignore

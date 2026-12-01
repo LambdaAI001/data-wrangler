@@ -36,6 +36,7 @@ This starts the following services:
 | API | <http://localhost:8000> (docs at `/docs`) |
 | Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
 | MinIO console | <http://localhost:9001> |
+| Grafana (traces, metrics, logs) | <http://localhost:3000>, dashboard "Bella" |
 | Worker | Processes uploads and answers questions; no port |
 | Code sandbox | Internal only; reachable from workers alone |
 
@@ -101,6 +102,24 @@ End-to-end smoke test (calls the real NVIDIA API and spends tokens): set
 `BELLA_NVIDIA_API_KEY` and `BELLA_E2E_BALANCE_SHEET_CSV` (path to the Stats NZ file
 `annual-balance-sheets-2007-2025-provisional.csv`), then run `uv run pytest -m e2e`.
 
+### Evaluation suite
+
+`tests/evals` asks the real model ten questions with known answers over small datasets
+that each hide a trap. The traps are totals rows, suppressed values, Latin-1 text, a
+specific Excel sheet, a missing currency, a dataset only reachable through `sql()`, and
+a question the data can't answer. Answers are scored automatically: every expected number
+must appear (in any reasonable format), required and forbidden phrases are checked, and
+the answer must be verified by code.
+
+```bash
+BELLA_NVIDIA_API_KEY=... uv run python -m tests.evals.run          # all cases
+uv run python -m tests.evals.run --case latin1-city-names           # one case
+```
+
+It needs no services and writes `evals-report/report.{md,json}`. The suite passes at an
+80% pass rate (`--min-pass-rate`), since model answers vary. In CI it runs weekly and on
+demand (the `Evals` workflow), using the repository secret `NVIDIA_API_KEY`.
+
 ## Architecture
 
 ```
@@ -161,9 +180,21 @@ app/
   actor, request ID, IP address and user agent, but never message content.
 - **Limits.** There are per-user rate limits in Redis (requests, questions and uploads; a
   429 includes `Retry-After`). Request bodies are size-limited before they're parsed.
+- **Usage and budgets.** Each answer records its tokens and an estimated cost, from
+  per-model prices in `BELLA_LLM_PRICES`; models with no price show no cost rather than a
+  guessed one. Owners can set a workspace's monthly token budget with
+  `PATCH /workspaces/{id}`. Once it's used up, new questions get `429 budget_exceeded`
+  until the month ends. Admins see usage by day, user or model at
+  `GET /workspaces/{id}/usage`.
+- **Observability.** With `BELLA_OTEL_ENABLED`, the API and workers send OpenTelemetry
+  traces and metrics over OTLP. One trace follows a question from the API request through
+  the worker, the agent's LLM calls and tools, and the sandbox. Log lines carry the trace
+  ID. Spans never include prompts, code or data values, and SQL is recorded with
+  placeholders. Locally, Grafana shows it all, including a "Bella" dashboard with answers,
+  latency, tokens, cost, tools, jobs, queue wait and refusals.
 - **Errors.** Every error uses one envelope:
   `{"error": {"code", "message", "details", "request_id"}}`.
-- **Telemetry.** Haystack's third-party usage telemetry is disabled.
+- **Third-party telemetry.** Haystack's own usage telemetry to its vendor is disabled.
 
 Configuration is via `BELLA_*` environment variables; see `app/core/config.py` and
 `.env.example`.

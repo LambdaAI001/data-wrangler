@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.core.errors import NotFoundError
 from app.db.models import Dataset, DatasetStatus
 from app.infra.storage import ObjectStore
+from app.services.audit import AuditTrail
 from app.services.ingestion import (
     FileFormat,
     IngestionError,
@@ -90,11 +91,13 @@ class DatasetService:
         storage: ObjectStore,
         transaction: Transaction,
         settings: Settings,
+        audit: AuditTrail,
     ) -> None:
         self._records = records
         self._storage = storage
         self._transaction = transaction
         self._settings = settings
+        self._audit = audit
 
     async def upload(
         self, workspace: WorkspaceContext, file: IncomingFile, name: str | None = None
@@ -140,7 +143,10 @@ class DatasetService:
                 except IngestionError as exc:
                     datasets = [
                         new_dataset(
-                            name=base_name, status=DatasetStatus.FAILED, error_message=str(exc)
+                            id=uuid.uuid4(),
+                            name=base_name,
+                            status=DatasetStatus.FAILED,
+                            error_message=str(exc),
                         )
                     ]
                 else:
@@ -167,6 +173,20 @@ class DatasetService:
 
             for dataset in datasets:
                 self._records.add(dataset)
+            self._audit.record(
+                workspace_id=workspace.id,
+                actor_id=workspace.user_id,
+                action="dataset.uploaded",
+                resource_type="upload",
+                resource_id=group_id,
+                details={
+                    "filename": filename,
+                    "size_bytes": size,
+                    "format": file_format.value,
+                    "status": datasets[0].status.value,
+                    "dataset_ids": [str(d.id) for d in datasets],
+                },
+            )
             await self._transaction.commit()
         except BaseException:
             await self._transaction.rollback()
@@ -218,6 +238,14 @@ class DatasetService:
         keys = [dataset.parquet_storage_key] if dataset.parquet_storage_key else []
         original_key = dataset.original_storage_key
         await self._records.delete(dataset)
+        self._audit.record(
+            workspace_id=workspace.id,
+            actor_id=workspace.user_id,
+            action="dataset.deleted",
+            resource_type="dataset",
+            resource_id=dataset_id,
+            details={"name": dataset.name},
+        )
         await self._transaction.commit()
 
         if await self._records.count_sharing_original(workspace.id, original_key) == 0:

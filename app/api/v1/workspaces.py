@@ -1,12 +1,15 @@
 """The signed-in user, their workspaces, and workspace membership."""
 
 import uuid
+from datetime import datetime
+from typing import Annotated
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 
-from app.api.deps import CurrentUser, WorkspaceServiceDep
+from app.api.deps import CurrentUser, DbSession, WorkspaceServiceDep
 from app.db.models import Workspace, WorkspaceRole
 from app.schemas.workspaces import (
+    AuditEventRead,
     MemberCreate,
     MemberRead,
     MemberUpdate,
@@ -14,6 +17,7 @@ from app.schemas.workspaces import (
     WorkspaceCreate,
     WorkspaceRead,
 )
+from app.services.audit import AuditLog
 from app.services.workspaces import Member
 
 router = APIRouter(tags=["workspaces"])
@@ -89,6 +93,23 @@ async def remove_member(
 ) -> None:
     context = await service.context_for(user, workspace_id)
     await service.remove_member(context, user_id)
+
+
+@router.get("/workspaces/{workspace_id}/audit-events", response_model=list[AuditEventRead])
+async def list_audit_events(
+    workspace_id: uuid.UUID,
+    user: CurrentUser,
+    service: WorkspaceServiceDep,
+    session: DbSession,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    before: Annotated[
+        datetime | None, Query(description="Return events older than this (for paging).")
+    ] = None,
+) -> list[AuditEventRead]:
+    """Newest first. Owners and admins only."""
+    context = await service.context_for(user, workspace_id)
+    events = await AuditLog(session).list(context, limit=limit, before=before)
+    return [AuditEventRead.model_validate(event) for event in events]
 
 
 def _workspace(workspace: Workspace, role: WorkspaceRole) -> WorkspaceRead:

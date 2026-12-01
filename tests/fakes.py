@@ -197,3 +197,29 @@ class FakeExecutor:
     ) -> ExecutionResult:
         self.calls.append((code, dict(datasets)))
         return self._results.pop(0) if self._results else ExecutionResult(stdout="")
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    def record(
+        self,
+        *,
+        workspace_id: uuid.UUID | None,
+        actor_id: uuid.UUID | None,
+        action: str,
+        resource_type: str,
+        resource_id: object = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        self.events.append(
+            {
+                "workspace_id": workspace_id,
+                "actor_id": actor_id,
+                "action": action,
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+                "details": details or {},
+            }
+        )

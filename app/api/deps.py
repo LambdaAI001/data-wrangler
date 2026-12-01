@@ -17,6 +17,7 @@ from app.db.models import User
 from app.infra.storage import ObjectStore
 from app.repositories.datasets import DatasetRepository
 from app.services.artifacts import ArtifactService
+from app.services.audit import AuditLog
 from app.services.background import BackgroundTasks
 from app.services.conversations import ConversationService
 from app.services.datasets import DatasetService
@@ -131,7 +132,7 @@ StorageDep = Annotated[ObjectStore, Depends(get_storage)]
 def get_dataset_service(
     session: DbSession, storage: StorageDep, settings: SettingsDep
 ) -> DatasetService:
-    return DatasetService(DatasetRepository(session), storage, session, settings)
+    return DatasetService(DatasetRepository(session), storage, session, settings, AuditLog(session))
 
 
 DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]

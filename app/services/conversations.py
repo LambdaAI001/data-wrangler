@@ -17,6 +17,7 @@ from app.core.errors import BadRequestError, ConflictError, NotFoundError, Permi
 from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
+from app.services.audit import AuditLog
 from app.services.workspaces import WorkspaceContext
 
 logger = structlog.get_logger(__name__)
@@ -51,6 +52,7 @@ class ConversationService:
         self._conversations = ConversationRepository(session)
         self._datasets = DatasetRepository(session)
         self._settings = settings
+        self._audit = AuditLog(session)
 
     async def create(
         self, workspace: WorkspaceContext, title: str | None, dataset_ids: Sequence[uuid.UUID]
@@ -70,6 +72,13 @@ class ConversationService:
         self._conversations.add(conversation)
         await self._conversations.flush()
         await self._conversations.set_datasets(conversation.id, wanted)
+        self._audit.record_for(
+            workspace,
+            "conversation.created",
+            "conversation",
+            conversation.id,
+            {"dataset_ids": [str(d) for d in wanted]},
+        )
         await self._session.commit()
         return ConversationView(conversation, wanted)
 
@@ -125,6 +134,10 @@ class ConversationService:
         self._conversations.add_message(message)
         if conversation.title is None:
             conversation.title = question[:_TITLE_CHARS]
+        # The question itself is not audited (it may be sensitive); its size is.
+        self._audit.record_for(
+            workspace, "message.created", "conversation", conversation.id, {"chars": len(question)}
+        )
         try:
             await self._session.commit()
         except IntegrityError as exc:  # a concurrent request took this position

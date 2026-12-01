@@ -12,7 +12,13 @@ from app.core.errors import NotFoundError, UnsupportedMediaTypeError
 from app.db.models import DatasetStatus, WorkspaceRole
 from app.services.datasets import DatasetService
 from app.services.workspaces import WorkspaceContext
-from tests.fakes import FakeDatasetRecords, FakeIncomingFile, FakeStorage, FakeTransaction
+from tests.fakes import (
+    FakeAudit,
+    FakeDatasetRecords,
+    FakeIncomingFile,
+    FakeStorage,
+    FakeTransaction,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -26,14 +32,19 @@ class Harness:
     storage: FakeStorage
     records: FakeDatasetRecords
     transaction: FakeTransaction
+    audit: FakeAudit
 
 
 @pytest.fixture
 def harness(settings: Settings) -> Harness:
-    storage, records, transaction = FakeStorage(), FakeDatasetRecords(), FakeTransaction()
-    return Harness(
-        DatasetService(records, storage, transaction, settings), storage, records, transaction
+    storage, records, transaction, audit = (
+        FakeStorage(),
+        FakeDatasetRecords(),
+        FakeTransaction(),
+        FakeAudit(),
     )
+    service = DatasetService(records, storage, transaction, settings, audit)
+    return Harness(service, storage, records, transaction, audit)
 
 
 def _workbook(**sheets: pd.DataFrame) -> bytes:
@@ -59,6 +70,10 @@ async def test_csv_upload_stores_original_and_parquet(harness: Harness) -> None:
     assert dataset.parquet_storage_key in harness.storage.objects
     assert dataset.original_storage_key.startswith(f"workspaces/{WORKSPACE.id}/")
     assert dataset.created_by == WORKSPACE.user_id
+    [event] = harness.audit.events
+    assert event["action"] == "dataset.uploaded"
+    assert event["actor_id"] == WORKSPACE.user_id
+    assert event["details"]["dataset_ids"] == [str(dataset.id)]
     assert harness.transaction.commits == 1
 
 
@@ -122,6 +137,11 @@ async def test_delete_keeps_shared_original_until_last_sheet_is_gone(harness: Ha
 
     await harness.service.delete(WORKSPACE, second.id)
     assert harness.storage.objects == {}
+    assert [e["action"] for e in harness.audit.events] == [
+        "dataset.uploaded",
+        "dataset.deleted",
+        "dataset.deleted",
+    ]
 
 
 async def test_datasets_of_another_workspace_are_not_found(harness: Harness) -> None:

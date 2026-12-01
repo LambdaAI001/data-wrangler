@@ -1,4 +1,6 @@
-"""Workspaces, membership and the per-request workspace context."""
+"""Workspaces and membership. ``WorkspaceContext`` lives in ``app.auth.context``."""
+
+__all__ = ["Member", "WorkspaceContext", "WorkspaceService"]
 
 import uuid
 from collections.abc import Sequence
@@ -8,33 +10,16 @@ import structlog
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.permissions import ROLE_RANK, Permission, has_permission
+from app.auth.context import WorkspaceContext
+from app.auth.permissions import ROLE_RANK, Permission
 from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.db.models import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.repositories.users import MembershipRepository, UserRepository
+from app.services.audit import AuditLog
 
 logger = structlog.get_logger(__name__)
 
 _NOT_FOUND = "Workspace not found."
-
-
-@dataclass(frozen=True, slots=True)
-class WorkspaceContext:
-    """Who is acting, in which workspace, with which role. Every service call takes one."""
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    role: WorkspaceRole
-
-    def can(self, permission: Permission) -> bool:
-        return has_permission(self.role, permission)
-
-    def require(self, permission: Permission) -> None:
-        if not self.can(permission):
-            raise PermissionDeniedError(
-                "Your role in this workspace does not allow this action.",
-                details={"required": permission.value, "role": self.role.value},
-            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +33,7 @@ class WorkspaceService:
         self._session = session
         self._users = UserRepository(session)
         self._memberships = MembershipRepository(session)
+        self._audit = AuditLog(session)
 
     async def context(self, user: User, workspace_id: str | None) -> WorkspaceContext:
         """Resolve the workspace for a request.
@@ -85,6 +71,14 @@ class WorkspaceService:
                 workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER
             )
         )
+        self._audit.record(
+            workspace_id=workspace.id,
+            actor_id=user.id,
+            action="workspace.created",
+            resource_type="workspace",
+            resource_id=workspace.id,
+            details={"name": workspace.name},
+        )
         await self._session.commit()
         return workspace
 
@@ -104,6 +98,7 @@ class WorkspaceService:
             )
         membership = WorkspaceMembership(workspace_id=context.id, user_id=user.id, role=role)
         self._memberships.add(membership)
+        self._audit.record_for(context, "member.added", "user", user.id, {"role": role.value})
         try:
             await self._session.commit()
         except IntegrityError as exc:
@@ -120,6 +115,13 @@ class WorkspaceService:
         _check_can_grant(context, role)
         if member.membership.role is WorkspaceRole.OWNER and role is not WorkspaceRole.OWNER:
             await self._keep_an_owner(context)
+        self._audit.record_for(
+            context,
+            "member.role_changed",
+            "user",
+            user_id,
+            {"from": member.membership.role.value, "to": role.value},
+        )
         member.membership.role = role
         await self._session.commit()
         return member
@@ -130,6 +132,9 @@ class WorkspaceService:
         _check_can_manage(context, member.membership)
         if member.membership.role is WorkspaceRole.OWNER:
             await self._keep_an_owner(context)
+        self._audit.record_for(
+            context, "member.removed", "user", user_id, {"role": member.membership.role.value}
+        )
         await self._memberships.delete(member.membership)
         await self._session.commit()
 

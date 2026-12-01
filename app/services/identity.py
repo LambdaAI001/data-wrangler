@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.tokens import Principal
 from app.db.models import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.repositories.users import MembershipRepository, UserRepository
+from app.services.audit import AuditLog
 
 logger = structlog.get_logger(__name__)
 
@@ -46,6 +47,14 @@ class IdentityService:
             WorkspaceMembership(
                 workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER
             )
+        )
+        AuditLog(self._session).record(
+            workspace_id=workspace.id,
+            actor_id=user.id,
+            action="user.provisioned",
+            resource_type="user",
+            resource_id=user.id,
+            details={"personal_workspace_id": str(workspace.id)},
         )
         try:
             await self._session.commit()

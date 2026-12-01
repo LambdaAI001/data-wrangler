@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     max_upload_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
     profile_sample_rows: int = Field(default=5, ge=0, le=50)
 
+    # Code execution (see app/executor/subprocess.py: not a security boundary)
+    executor_timeout_s: float = Field(default=60.0, gt=0)
+    executor_memory_mb: int = Field(default=2048, ge=256)
+    executor_max_output_chars: int = Field(default=20_000, ge=1_000)
+    executor_max_artifacts: int = Field(default=5, ge=0)
+    executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+
     # Development workspace: every request uses it until authentication arrives in Phase 2.
     dev_workspace_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
     dev_workspace_name: str = "Development"

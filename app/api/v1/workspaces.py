@@ -1,7 +1,7 @@
 """The signed-in user, their workspaces, and workspace membership."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
@@ -14,10 +14,14 @@ from app.schemas.workspaces import (
     MemberRead,
     MemberUpdate,
     MeRead,
+    UsageReportRead,
+    UsageRowRead,
     WorkspaceCreate,
     WorkspaceRead,
+    WorkspaceUpdate,
 )
 from app.services.audit import AuditLog
+from app.services.usage import GroupBy, UsageService
 from app.services.workspaces import Member
 
 router = APIRouter(tags=["workspaces"])
@@ -47,6 +51,57 @@ async def create_workspace(
     """Create a workspace; the caller becomes its owner."""
     workspace = await service.create(user, payload.name)
     return _workspace(workspace, WorkspaceRole.OWNER)
+
+
+@router.patch("/workspaces/{workspace_id}", response_model=WorkspaceRead)
+async def update_workspace(
+    workspace_id: uuid.UUID,
+    payload: WorkspaceUpdate,
+    user: CurrentUser,
+    service: WorkspaceServiceDep,
+    session: DbSession,
+) -> WorkspaceRead:
+    """Rename the workspace or set its monthly token budget. Owners only."""
+    context = await service.context_for(user, workspace_id)
+    workspace = await UsageService(session).update_workspace(
+        context,
+        name=payload.name,
+        budget=payload.monthly_token_budget,
+        set_budget="monthly_token_budget" in payload.model_fields_set,
+    )
+    return _workspace(workspace, context.role)
+
+
+@router.get("/workspaces/{workspace_id}/usage", response_model=UsageReportRead)
+async def get_usage(
+    workspace_id: uuid.UUID,
+    user: CurrentUser,
+    service: WorkspaceServiceDep,
+    session: DbSession,
+    start: Annotated[
+        date | None, Query(description="First day (UTC). Default: month start.")
+    ] = None,
+    end: Annotated[
+        date | None, Query(description="Last day, inclusive (UTC). Default: today.")
+    ] = None,
+    group_by: GroupBy = GroupBy.DAY,
+) -> UsageReportRead:
+    """Token usage and estimated cost of answers, grouped by day, user or model.
+    Owners and admins only."""
+    context = await service.context_for(user, workspace_id)
+    today = datetime.now(UTC).date()
+    report = await UsageService(session).report(
+        context, start or today.replace(day=1), end or today, group_by
+    )
+    return UsageReportRead(
+        start=report.start,
+        end=report.end,
+        group_by=group_by.value,
+        total=UsageRowRead.model_validate(report.total, from_attributes=True),
+        groups=[UsageRowRead.model_validate(g, from_attributes=True) for g in report.groups],
+        monthly_token_budget=report.monthly_token_budget,
+        used_this_month=report.used_this_month,
+    )
 
 
 @router.get("/workspaces/{workspace_id}/members", response_model=list[MemberRead])
@@ -114,7 +169,11 @@ async def list_audit_events(
 
 def _workspace(workspace: Workspace, role: WorkspaceRole) -> WorkspaceRead:
     return WorkspaceRead(
-        id=workspace.id, name=workspace.name, role=role, created_at=workspace.created_at
+        id=workspace.id,
+        name=workspace.name,
+        role=role,
+        monthly_token_budget=workspace.monthly_token_budget,
+        created_at=workspace.created_at,
     )
 
 

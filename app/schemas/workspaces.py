@@ -1,7 +1,8 @@
 """Identity, workspace and membership API models."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,7 +14,15 @@ class WorkspaceRead(BaseModel):
     id: uuid.UUID
     name: str
     role: WorkspaceRole
+    monthly_token_budget: int | None = None
     created_at: datetime
+
+
+class WorkspaceUpdate(BaseModel):
+    """Only the fields sent are changed; send ``monthly_token_budget: null`` to remove it."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    monthly_token_budget: int | None = Field(default=None, ge=0)
 
 
 class MeRead(BaseModel):
@@ -57,3 +66,23 @@ class AuditEventRead(BaseModel):
     ip_address: str | None
     user_agent: str | None
     details: dict[str, Any]
+
+
+class UsageRowRead(BaseModel):
+    key: str | None
+    answers: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: Decimal | None
+    unpriced_answers: int
+    """Answers from models without a configured price (not included in ``cost_usd``)."""
+
+
+class UsageReportRead(BaseModel):
+    start: date
+    end: date
+    group_by: str
+    total: UsageRowRead
+    groups: list[UsageRowRead]
+    monthly_token_budget: int | None
+    used_this_month: int

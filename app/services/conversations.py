@@ -19,6 +19,7 @@ from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
 from app.services.audit import AuditLog
+from app.services.usage import UsageService
 from app.services.workspaces import WorkspaceContext
 
 logger = structlog.get_logger(__name__)
@@ -127,6 +128,7 @@ class ConversationService:
             raise PermissionDeniedError(
                 "Only the person who started this conversation can add to it."
             )
+        await UsageService(self._session).check_budget(workspace.id)
         history_rows = list(await self._conversations.messages(conversation.id))
         if history_rows and self._awaiting_answer(history_rows[-1]):
             raise ConflictError("An answer is still being generated for this conversation.")

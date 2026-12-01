@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +34,7 @@ class MessageRead(BaseModel):
     prompt_tokens: int | None
     completion_tokens: int | None
     latency_ms: int | None
+    cost_usd: Decimal | None
     error_message: str | None
     artifact_ids: list[uuid.UUID] = Field(default_factory=list)
     created_at: datetime

@@ -13,6 +13,8 @@ class Permission(enum.StrEnum):
     MEMBERS_READ = "members:read"
     MEMBERS_MANAGE = "members:manage"
     AUDIT_READ = "audit:read"
+    USAGE_READ = "usage:read"
+    WORKSPACE_MANAGE = "workspace:manage"
 
 
 _VIEWER = frozenset(
@@ -23,6 +25,7 @@ _ADMIN = _MEMBER | {
     Permission.CONVERSATIONS_READ_ALL,
     Permission.MEMBERS_MANAGE,
     Permission.AUDIT_READ,
+    Permission.USAGE_READ,
 }
 
 ROLE_PERMISSIONS: dict[WorkspaceRole, frozenset[Permission]] = {
@@ -31,8 +34,8 @@ ROLE_PERMISSIONS: dict[WorkspaceRole, frozenset[Permission]] = {
     WorkspaceRole.VIEWER: _VIEWER,
     WorkspaceRole.MEMBER: _MEMBER,
     WorkspaceRole.ADMIN: _ADMIN,
-    # Owners differ from admins in who they may manage (see the membership rules).
-    WorkspaceRole.OWNER: _ADMIN,
+    # Owners also manage the workspace itself (e.g. its budget) and other owners.
+    WorkspaceRole.OWNER: _ADMIN | {Permission.WORKSPACE_MANAGE},
 }
 
 ROLE_RANK = {role: rank for rank, role in enumerate(WorkspaceRole)}

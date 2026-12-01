@@ -24,6 +24,7 @@ from app.repositories.artifacts import ArtifactRepository
 from app.repositories.conversations import ConversationRepository
 from app.services.artifacts import ArtifactService
 from app.services.conversations import Turn, TurnLoader
+from app.services.usage import estimate_cost
 
 logger = structlog.get_logger(__name__)
 
@@ -127,6 +128,7 @@ class TurnRunner:
                     "prompt_tokens": outcome.prompt_tokens,
                     "completion_tokens": outcome.completion_tokens,
                     "latency_ms": outcome.latency_ms,
+                    "cost_usd": _cost(self._settings, outcome),
                 },
             )
         else:
@@ -149,6 +151,13 @@ class TurnRunner:
             prompt_tokens=outcome.prompt_tokens if outcome else None,
             completion_tokens=outcome.completion_tokens if outcome else None,
             latency_ms=outcome.latency_ms if outcome else None,
+            cost_usd=(
+                estimate_cost(
+                    self._settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens
+                )
+                if outcome
+                else None
+            ),
             error_message=error[1] if error else None,
         )
         try:
@@ -189,3 +198,8 @@ class TurnRunner:
                     "content_type": event.content_type,
                     "url": f"{self._settings.api_v1_prefix}/artifacts/{event.artifact_id}",
                 }
+
+
+def _cost(settings: Settings, outcome: AgentOutcome) -> float | None:
+    cost = estimate_cost(settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens)
+    return None if cost is None else float(cost)

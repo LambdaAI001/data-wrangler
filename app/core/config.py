@@ -4,7 +4,7 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +16,13 @@ class Environment(StrEnum):
 
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class ModelPrice(BaseModel):
+    """USD per million tokens. Set from your provider's price list."""
+
+    input_per_million: float = Field(ge=0)
+    output_per_million: float = Field(ge=0)
 
 
 class Settings(BaseSettings):
@@ -118,6 +125,11 @@ class Settings(BaseSettings):
     llm_max_tokens: int = Field(default=4096, ge=1)
     llm_timeout_s: float = Field(default=120.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
+
+    llm_prices: dict[str, ModelPrice] = Field(default_factory=dict)
+    """Per-model prices for cost estimates, e.g. BELLA_LLM_PRICES='{"model/name":
+    {"input_per_million": 2.0, "output_per_million": 6.0}}'. Unpriced models report no
+    cost rather than a guessed one."""
 
     # Agent
     agent_max_steps: int = Field(default=20, ge=1)

@@ -36,9 +36,11 @@ This starts the following services:
 | API | <http://localhost:8000> (docs at `/docs`) |
 | Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
 | MinIO console | <http://localhost:9001> |
-| Code sandbox | Internal only; no published port |
+| Worker | Processes uploads and answers questions; no port |
+| Code sandbox | Internal only; reachable from workers alone |
 
-It also runs Postgres, Redis and the migrations.
+It also runs Postgres, Redis and the migrations. Add workers with
+`docker compose up -d --scale worker=3`.
 
 ### Sign in and try it
 
@@ -59,12 +61,17 @@ curl -N -H "$AUTH" -H "content-type: application/json" \
   http://localhost:8000/api/v1/conversations/<conversation-id>/messages
 ```
 
-Two notes on these requests:
+Notes on these requests:
+- **Uploads are processed in the background.** The upload returns `202` with the dataset
+  in status `processing`; poll `GET /api/v1/datasets/<id>` until it is `ready` (or
+  `failed`, with a reason). Files up to 1 GB are accepted (Excel up to 200 MB).
 - **Picking a workspace.** Users who belong to more than one workspace must send
   `X-Workspace-ID: <id>`; `/me` lists their workspaces.
 - **Streamed answers.** The question endpoint streams Server-Sent Events: `message_start`,
   `tool_call` (with the code), `tool_result`, `artifact` (charts, fetched from
-  `/api/v1/artifacts/<id>`), then `answer` or `error`, then `done`.
+  `/api/v1/artifacts/<id>`), then `answer` or `error`, then `done`. A client that loses
+  the stream can replay it from
+  `GET /api/v1/conversations/<id>/messages/<user-message-id>/events` for an hour.
 
 The `bella-cli` client uses Keycloak's password grant. It exists for local testing only;
 browsers use `bella-web`, which signs in with the authorization code flow and PKCE.
@@ -75,6 +82,7 @@ browsers use `bella-web`, which signs in with the authorization code flow and PK
 docker compose up -d postgres redis minio keycloak
 uv run alembic upgrade head
 uv run uvicorn app.main:create_app --factory --reload --port 8000
+uv run python -m app.worker            # in a second terminal
 ```
 
 Outside Docker, code runs in a local subprocess (`BELLA_EXECUTOR_BACKEND=subprocess`). That
@@ -105,8 +113,10 @@ app/
   agent/          Haystack Agent, tools, prompts, LLM factory (primary + fallback model)
   executor/       CodeExecutor interface; subprocess (dev) and sandbox client
   sandbox/        the sandbox service's server
+  jobs/           Postgres job queue and the worker loop (entry point: app/worker.py)
   db/             SQLAlchemy models and session; migrations live in migrations/
-  infra/          object storage (S3 API via aioboto3), Redis, rate limiter
+  infra/          object storage (S3 API via aioboto3), Redis, rate limiter, turn event
+                  streams, Parquet cache
   core/           settings, logging, middleware (request context, body limits), errors
 ```
 
@@ -121,12 +131,24 @@ app/
 
   Datasets are shared across the workspace. Conversations and their charts are private to
   their creator, except that admins and owners can read them.
-- **Datasets.** Uploads are checked (size, extension, file content, zip-bomb guard),
-  streamed to object storage, and converted to Parquet; each Excel sheet becomes its own
-  dataset. Each dataset gets a stored profile that feeds `describe_dataset`. Only empty
-  cells count as missing, so codes such as `..` reach the agent unchanged.
-- **Agent turns.** Posting a message saves it, then runs the agent in an app-level
-  background task group. The run continues and is saved even if the client disconnects.
+- **Background jobs.** Uploads and answers run in worker processes. Jobs live in a
+  Postgres table, are created in the same transaction as the change that needs them, and
+  are claimed with `SELECT … FOR UPDATE SKIP LOCKED`. Leases and heartbeats recover jobs
+  from workers that die; failures retry with backoff.
+- **Datasets.** Uploads are checked (size, extension, file content, zip-bomb guard) and
+  stored; a worker then converts them to Parquet, with DuckDB for CSV, JSON and Parquet
+  (streaming, memory-capped) and pandas for Excel. Each Excel sheet becomes its own
+  dataset. Each dataset gets a profile that feeds `describe_dataset`. Only empty cells
+  count as missing, so codes such as `..` reach the agent unchanged.
+- **Agent turns.** Posting a message saves it and queues the answer. A worker runs the
+  agent and publishes its events to a Redis stream, which the API relays as SSE. The
+  answer is saved even if the client disconnects. A worker that dies mid-answer leaves
+  the turn marked as interrupted.
+- **Large datasets.** In the agent's code, `sql(query)` runs DuckDB SQL over the datasets.
+  Datasets too large to load as DataFrames are reachable through `sql()` only.
+- **Resilience.** Storage calls retry transient failures; the sandbox client retries only
+  when its request never arrived, so code never runs twice. Workers cache dataset files
+  on disk. Charts are served as immutable, so browsers cache them.
 - **Code sandbox.** Agent code runs in a separate container:
   - internal-only network (no internet, databases or storage)
   - read-only filesystem

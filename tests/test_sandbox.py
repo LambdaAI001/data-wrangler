@@ -107,6 +107,32 @@ async def test_unreachable_sandbox_is_reported_not_raised() -> None:
     assert "sandbox is unavailable" in result.error
 
 
+async def test_connection_failures_are_retried_but_timeouts_are_not() -> None:
+    calls = {"connect": 0, "timeout": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("x-scenario") == "timeout":
+            calls["timeout"] += 1
+            raise httpx.ReadTimeout("sandbox took too long")
+        calls["connect"] += 1
+        if calls["connect"] < 3:
+            raise httpx.ConnectError("sandbox restarting")
+        return httpx.Response(200, json={"stdout": "ok\n", "error": None, "artifacts": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(flaky)) as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=1, max_artifact_bytes=1
+        )
+        recovered = await executor.execute("print('ok')", {}, timeout_s=5)
+        http.headers["x-scenario"] = "timeout"
+        timed_out = await executor.execute("print('ok')", {}, timeout_s=5)
+
+    assert recovered.stdout == "ok\n"
+    assert calls["connect"] == 3  # refused twice, then reached
+    assert timed_out.error is not None
+    assert calls["timeout"] == 1  # the code may have run: never re-sent
+
+
 async def test_client_does_not_trust_sandbox_artifacts() -> None:
     # A compromised sandbox must not be able to hand the API arbitrary files.
     png = base64.b64encode(b"\x89PNG fake image").decode()

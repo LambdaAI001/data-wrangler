@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 import aioboto3
 import structlog
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 
 from app.core.config import Settings
@@ -106,11 +107,19 @@ class ObjectStorage:
 @asynccontextmanager
 async def create_object_storage(settings: Settings) -> AsyncIterator[ObjectStorage]:
     session = aioboto3.Session()
+    # "standard" mode retries throttling and transient network/5xx errors with exponential
+    # backoff and jitter; the timeouts stop a stalled connection from hanging a request.
+    config = BotoConfig(
+        retries={"mode": "standard", "max_attempts": settings.storage_max_attempts},
+        connect_timeout=settings.storage_connect_timeout_s,
+        read_timeout=settings.storage_read_timeout_s,
+    )
     async with session.client(
         "s3",
         endpoint_url=settings.storage_endpoint_url,
         region_name=settings.storage_region,
         aws_access_key_id=settings.storage_access_key.get_secret_value(),
         aws_secret_access_key=settings.storage_secret_key.get_secret_value(),
+        config=config,
     ) as client:
         yield ObjectStorage(client, settings.storage_bucket)

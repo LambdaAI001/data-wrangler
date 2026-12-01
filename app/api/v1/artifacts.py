@@ -36,6 +36,9 @@ async def get_artifact(
         headers={
             "Content-Length": str(artifact.size_bytes),
             "Content-Disposition": f'inline; filename="{artifact.filename}"',
-            "Cache-Control": "private, max-age=3600",
+            # Artifacts never change after creation. "private": only the user's browser
+            # may cache them, never a shared proxy.
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "ETag": f'"{artifact.id}"',
         },
     )

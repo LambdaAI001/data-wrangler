@@ -6,8 +6,10 @@ worker processes; the queue hands each job to exactly one of them.
 
 import signal
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 
 import anyio
 import httpx
@@ -22,6 +24,7 @@ from app.executor import CodeExecutor
 from app.executor.sandbox import SandboxExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.cache import create_redis
+from app.infra.parquet_cache import ParquetCache
 from app.infra.storage import create_object_storage
 from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
@@ -54,7 +57,17 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
         datasets = DatasetProcessor(session_factory, storage, settings)
         turns = TurnRunner(
             session_factory,
-            AgentService(settings, generator, build_executor(settings, http), storage),
+            AgentService(
+                settings,
+                generator,
+                build_executor(settings, http),
+                storage,
+                ParquetCache(
+                    storage,
+                    Path(settings.worker_cache_dir or Path(tempfile.gettempdir()) / "bella-cache"),
+                    settings.worker_cache_max_bytes,
+                ),
+            ),
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),
             settings,

@@ -1,15 +1,17 @@
 """AgentService with a scripted LLM, a fake executor and in-memory storage."""
 
 import uuid
+from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import pytest
 from haystack.components.generators.chat import FallbackChatGenerator
 from haystack.components.generators.chat.types import ChatGenerator
 from haystack_integrations.components.generators.nvidia import NvidiaChatGenerator
 from pydantic import SecretStr
 
-from app.agent.datasets import assign_variables
+from app.agent.datasets import DatasetFiles, RunLocalFiles, assign_variables
 from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
 from app.agent.llm import build_chat_generator
 from app.agent.prompts import MAX_STEPS_ANSWER, VERIFY_PROMPT
@@ -17,6 +19,7 @@ from app.agent.service import AgentOutcome, AgentService, AgentUnavailableError,
 from app.core.config import Settings
 from app.db.models import Artifact, Dataset, DatasetStatus
 from app.executor import ArtifactFile, ExecutionResult
+from app.infra.parquet_cache import ParquetCache
 from tests.fakes import FakeExecutor, FakeStorage, ScriptedChatGenerator, answer, tool_call
 
 pytestmark = pytest.mark.anyio
@@ -315,6 +318,56 @@ def test_generator_models_come_from_settings(settings: Settings) -> None:
 
     single = build_chat_generator(configured.model_copy(update={"llm_fallback_model": None}))
     assert isinstance(single, NvidiaChatGenerator)
+
+
+async def test_only_whole_variable_names_count_as_references(tmp_path: Path) -> None:
+    # Guards the word boundaries: df_sales must not match inside df_sales_2024.
+    storage = FakeStorage()
+    storage.objects.update({"a.parquet": b"A", "b.parquet": b"B"})
+    sales, sales_2024 = _dataset("Sales", "a.parquet"), _dataset("Sales 2024", "b.parquet")
+    views = assign_variables([sales, sales_2024])
+    files = DatasetFiles(RunLocalFiles(storage, tmp_path))
+
+    paths = await files.for_code("print(df_sales_2024.shape)", views)
+
+    assert list(paths) == ["df_sales_2024"]
+
+
+async def test_parquet_cache_downloads_each_key_once(tmp_path: Path) -> None:
+    storage = FakeStorage()
+    storage.objects["k.parquet"] = b"PAR1data"
+    downloads = 0
+    original = storage.download_file
+
+    async def counting(key: str, path: Path) -> None:
+        nonlocal downloads
+        downloads += 1
+        await original(key, path)
+
+    storage.download_file = counting  # type: ignore[method-assign]
+    cache = ParquetCache(storage, tmp_path / "cache", max_bytes=1_000)
+
+    async with anyio.create_task_group() as tasks:
+        for _ in range(5):  # concurrent requests for the same file
+            tasks.start_soon(cache.get, "k.parquet")
+    path = await cache.get("k.parquet")
+
+    assert downloads == 1
+    assert path.read_bytes() == b"PAR1data"
+
+
+async def test_parquet_cache_evicts_least_recently_used(tmp_path: Path) -> None:
+    storage = FakeStorage()
+    for name in ("a", "b", "c"):
+        storage.objects[name] = b"x" * 400
+    cache = ParquetCache(storage, tmp_path / "cache", max_bytes=1_000)
+
+    first = await cache.get("a")
+    await cache.get("b")
+    await cache.get("c")  # 1,200 bytes > 1,000: the oldest (a) goes
+
+    assert not first.exists()
+    assert len(list((tmp_path / "cache").glob("*.parquet"))) == 2
 
 
 def test_large_datasets_are_marked_sql_only() -> None:

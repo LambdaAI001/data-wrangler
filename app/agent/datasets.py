@@ -6,7 +6,9 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+
+import anyio
 
 from app.db.models import Dataset
 from app.infra.storage import ObjectStore
@@ -62,19 +64,34 @@ def assign_variables(
     return views
 
 
-class DatasetFiles:
-    """Downloads each dataset's Parquet file once per agent run, only when code uses it."""
+class ParquetSource(Protocol):
+    async def get(self, key: str) -> Path: ...
+
+
+class RunLocalFiles:
+    """Downloads into a directory that lives for one agent run (no cross-run cache)."""
 
     def __init__(self, storage: ObjectStore, directory: Path) -> None:
         self._storage = storage
         self._directory = directory
+
+    async def get(self, key: str) -> Path:
+        path = self._directory / f"{uuid.uuid5(uuid.NAMESPACE_URL, key).hex}.parquet"
+        if not await anyio.Path(path).exists():
+            await self._storage.download_file(key, path)
+        return path
+
+
+class DatasetFiles:
+    """Fetches a dataset's Parquet file only when code references its variable."""
+
+    def __init__(self, source: ParquetSource) -> None:
+        self._source = source
         self._paths: dict[str, Path] = {}
 
     async def for_code(self, code: str, datasets: Sequence[AgentDataset]) -> dict[str, Path]:
         referenced = [d for d in datasets if re.search(rf"\b{re.escape(d.variable)}\b", code)]
         for dataset in referenced:
             if dataset.variable not in self._paths:
-                path = self._directory / f"{dataset.id}.parquet"
-                await self._storage.download_file(dataset.parquet_key, path)
-                self._paths[dataset.variable] = path
+                self._paths[dataset.variable] = await self._source.get(dataset.parquet_key)
         return {d.variable: self._paths[d.variable] for d in referenced}

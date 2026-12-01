@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     storage_access_key: SecretStr
     storage_secret_key: SecretStr
     storage_bucket: str = "bella-datasets"
+    storage_max_attempts: int = Field(default=5, ge=1)
+    storage_connect_timeout_s: float = Field(default=5.0, gt=0)
+    storage_read_timeout_s: float = Field(default=60.0, gt=0)
 
     # Datasets
     max_upload_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
@@ -92,6 +95,9 @@ class Settings(BaseSettings):
     job_lease_s: float = Field(default=60.0, gt=0)
     job_retry_base_s: float = Field(default=5.0, ge=0)
     worker_shutdown_grace_s: float = Field(default=300.0, ge=0)
+    worker_cache_dir: str | None = None
+    """Where workers cache dataset Parquet files (default: a directory under the temp dir)."""
+    worker_cache_max_bytes: int = Field(default=5 * 1024 * 1024 * 1024, gt=0)
     """On shutdown, running jobs (answers can take minutes) get this long to finish."""
 
     # Authentication (OIDC access tokens from Keycloak)

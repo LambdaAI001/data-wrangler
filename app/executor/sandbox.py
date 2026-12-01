@@ -19,6 +19,8 @@ _UNAVAILABLE = "The code sandbox is unavailable right now. Try again shortly."
 _ALLOWED_ARTIFACT_TYPES = frozenset({"image/png"})
 # Time for transfer and queueing on top of the code's own limit.
 _OVERHEAD_S = 60.0
+_CONNECT_ATTEMPTS = 3
+_CONNECT_BACKOFF_S = 1.0
 _CRLF = b"\r\n"
 
 
@@ -53,26 +55,34 @@ class SandboxExecutor:
     ) -> ExecutionResult:
         fields = {variable: f"dataset-{n}" for n, variable in enumerate(datasets)}
         request = json.dumps({"code": code, "timeout_s": timeout_s, "datasets": fields})
-        body = await _MultipartStream.build(
-            request, [(fields[v], Path(p)) for v, p in datasets.items()]
-        )
+        files = [(fields[v], Path(p)) for v, p in datasets.items()]
 
-        try:
-            response = await self._http.post(
-                f"{self._url}/v1/execute",
-                content=body.chunks(),
-                headers={
-                    "Authorization": f"Bearer {self._token}",
-                    "Content-Type": f"multipart/form-data; boundary={body.boundary}",
-                    "Content-Length": str(body.length),
-                },
-                timeout=timeout_s + _OVERHEAD_S,
-            )
-            response.raise_for_status()
-            report = response.json()
-        except (httpx.HTTPError, ValueError):
-            logger.exception("sandbox_request_failed")
-            return ExecutionResult(stdout="", error=_UNAVAILABLE)
+        for attempt in range(1, _CONNECT_ATTEMPTS + 1):
+            body = await _MultipartStream.build(request, files)  # a stream is single-use
+            try:
+                response = await self._http.post(
+                    f"{self._url}/v1/execute",
+                    content=body.chunks(),
+                    headers={
+                        "Authorization": f"Bearer {self._token}",
+                        "Content-Type": f"multipart/form-data; boundary={body.boundary}",
+                        "Content-Length": str(body.length),
+                    },
+                    timeout=timeout_s + _OVERHEAD_S,
+                )
+                response.raise_for_status()
+                report = response.json()
+                break
+            except httpx.ConnectError:
+                # The request never reached the sandbox (restarting, scaling): safe to retry.
+                # Other failures are not retried: the code may already have run.
+                if attempt == _CONNECT_ATTEMPTS:
+                    logger.exception("sandbox_unreachable", attempts=attempt)
+                    return ExecutionResult(stdout="", error=_UNAVAILABLE)
+                await anyio.sleep(_CONNECT_BACKOFF_S * attempt)
+            except (httpx.HTTPError, ValueError):
+                logger.exception("sandbox_request_failed")
+                return ExecutionResult(stdout="", error=_UNAVAILABLE)
 
         return ExecutionResult(
             stdout=str(report.get("stdout", "")),

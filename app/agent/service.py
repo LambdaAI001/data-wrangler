@@ -17,7 +17,7 @@ from haystack.components.agents import Agent
 from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage, ChatRole
 
-from app.agent.datasets import DatasetFiles, assign_variables
+from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
 from app.agent.events import EmitEvent
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.tools import AgentToolbox, RecordArtifact
@@ -63,11 +63,14 @@ class AgentService:
         generator: ChatGenerator | None,
         executor: CodeExecutor,
         storage: ObjectStore,
+        parquet: ParquetSource | None = None,
     ) -> None:
+        """``parquet`` is a shared cache (workers); without one each run downloads afresh."""
         self._settings = settings
         self._generator = generator
         self._executor = executor
         self._storage = storage
+        self._parquet = parquet
 
     @property
     def available(self) -> bool:
@@ -95,7 +98,7 @@ class AgentService:
             views = assign_variables(datasets, self._settings.executor_eager_load_max_bytes)
             toolbox = AgentToolbox(
                 views,
-                DatasetFiles(self._storage, workdir),
+                DatasetFiles(self._parquet or RunLocalFiles(self._storage, workdir)),
                 self._executor,
                 record_artifact,
                 emit,

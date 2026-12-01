@@ -2,7 +2,7 @@ name: bella
 
 services:
   postgres:
-    image: postgres:17.4-alpine3.21
+    image: postgres:17.12-alpine3.24
     environment:
       POSTGRES_USER: bella
       POSTGRES_PASSWORD: bella # local development only
@@ -16,7 +16,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:7.4.2-alpine3.21
+    image: redis:8.12.0-alpine3.23
     ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -24,7 +24,7 @@ services:
       timeout: 3s
       retries: 10
 
-  storage:
+  minio:
     build:
       context: .
       dockerfile: docker/minio/Dockerfile
@@ -35,7 +35,7 @@ services:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - storage-data:/data
+      - minio-data:/data
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
@@ -49,7 +49,7 @@ services:
     environment: &container-urls
       BELLA_DATABASE_URL: postgresql+asyncpg://bella:bella@postgres:5432/bella
       BELLA_REDIS_URL: redis://redis:6379/0
-      BELLA_STORAGE_ENDPOINT_URL: http://storage:9000
+      BELLA_STORAGE_ENDPOINT_URL: http://minio:9000
       BELLA_STORAGE_ACCESS_KEY: bella-local
       BELLA_STORAGE_SECRET_KEY: bella-local-secret
     depends_on:
@@ -63,8 +63,8 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
-      storage: { condition: service_healthy }
+      minio: { condition: service_healthy }
 
 volumes:
   postgres-data:
-  storage-data:
+  minio-data:

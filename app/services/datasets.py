@@ -124,6 +124,7 @@ class DatasetService:
                 size_bytes=size,
                 upload_group_id=group_id,
                 original_storage_key=original_key,
+                created_by=workspace.user_id,
                 **fields,
             )
 

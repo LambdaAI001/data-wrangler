@@ -14,10 +14,12 @@ from app.db.models import (
     DatasetStatus,
     Message,
     MessageRole,
+    User,
     Workspace,
+    WorkspaceMembership,
+    WorkspaceRole,
     conversation_datasets,
 )
-from app.repositories.workspaces import WorkspaceRepository
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
@@ -152,10 +154,27 @@ async def test_deleting_dataset_removes_conversation_scope_link_only(
     assert links == 0
 
 
-async def test_create_if_missing_is_idempotent(db_session: AsyncSession) -> None:
-    repository = WorkspaceRepository(db_session)
-    workspace_id = uuid.uuid4()
+async def test_membership_is_unique_per_user_and_workspace(
+    db_session: AsyncSession, workspace: Workspace, user: User
+) -> None:
+    # `user` is already the owner of `workspace`.
+    db_session.add(
+        WorkspaceMembership(workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.VIEWER)
+    )
+    with pytest.raises(IntegrityError, match="uq_workspace_memberships_workspace_id_user_id"):
+        await db_session.flush()
 
-    assert await repository.create_if_missing(workspace_id, "Dev") is True
-    assert await repository.create_if_missing(workspace_id, "Dev") is False
-    assert (await repository.get(workspace_id)) is not None
+
+async def test_deleting_a_user_keeps_their_datasets(
+    db_session: AsyncSession, workspace: Workspace, user: User
+) -> None:
+    dataset = _dataset(workspace)
+    dataset.created_by = user.id
+    db_session.add(dataset)
+    await db_session.flush()
+
+    await db_session.delete(user)
+    await db_session.flush()
+    await db_session.refresh(dataset)
+
+    assert dataset.created_by is None

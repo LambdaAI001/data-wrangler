@@ -21,11 +21,29 @@ class AppError(Exception):
 
     status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
     code: str = "internal_error"
+    headers: dict[str, str] | None = None
 
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.details = details or {}
+
+
+class AuthenticationError(AppError):
+    """Missing, malformed, expired or untrusted credentials."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+    code = "unauthenticated"
+    headers = {"WWW-Authenticate": 'Bearer error="invalid_token"'}  # noqa: RUF012
+
+
+class TooManyRequestsError(AppError):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = "rate_limited"
+
+    def __init__(self, message: str, *, retry_after_s: int) -> None:
+        super().__init__(message, details={"retry_after_s": retry_after_s})
+        self.headers = {"Retry-After": str(retry_after_s)}
 
 
 class BadRequestError(AppError):
@@ -92,7 +110,10 @@ def _error_response(
 
 async def _handle_app_error(_: Request, exc: Exception) -> JSONResponse:
     error = cast(AppError, exc)
-    return _error_response(error.status_code, error.code, error.message, error.details)
+    response = _error_response(error.status_code, error.code, error.message, error.details)
+    if error.headers:
+        response.headers.update(error.headers)
+    return response
 
 
 async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:

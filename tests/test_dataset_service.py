@@ -9,14 +9,14 @@ import pytest
 
 from app.core.config import Settings
 from app.core.errors import NotFoundError, UnsupportedMediaTypeError
-from app.db.models import DatasetStatus
+from app.db.models import DatasetStatus, WorkspaceRole
 from app.services.datasets import DatasetService
 from app.services.workspaces import WorkspaceContext
 from tests.fakes import FakeDatasetRecords, FakeIncomingFile, FakeStorage, FakeTransaction
 
 pytestmark = pytest.mark.anyio
 
-WORKSPACE = WorkspaceContext(id=uuid.uuid4())
+WORKSPACE = WorkspaceContext(id=uuid.uuid4(), user_id=uuid.uuid4(), role=WorkspaceRole.MEMBER)
 CSV = b"year,net_worth\n2007,949278\n2025,..\n"
 
 
@@ -58,6 +58,7 @@ async def test_csv_upload_stores_original_and_parquet(harness: Harness) -> None:
     assert harness.storage.objects[dataset.original_storage_key] == CSV
     assert dataset.parquet_storage_key in harness.storage.objects
     assert dataset.original_storage_key.startswith(f"workspaces/{WORKSPACE.id}/")
+    assert dataset.created_by == WORKSPACE.user_id
     assert harness.transaction.commits == 1
 
 
@@ -127,7 +128,7 @@ async def test_datasets_of_another_workspace_are_not_found(harness: Harness) -> 
     _, [dataset] = await harness.service.upload(
         WORKSPACE, FakeIncomingFile("a.csv", CSV, "text/csv")
     )
-    other = WorkspaceContext(id=uuid.uuid4())
+    other = WorkspaceContext(id=uuid.uuid4(), user_id=WORKSPACE.user_id, role=WorkspaceRole.OWNER)
 
     with pytest.raises(NotFoundError):
         await harness.service.get(other, dataset.id)

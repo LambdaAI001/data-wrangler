@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Artifact
+from app.db.models import Artifact, Conversation
 
 
 class ArtifactRepository:
@@ -16,11 +16,17 @@ class ArtifactRepository:
     def add(self, artifact: Artifact) -> None:
         self._session.add(artifact)
 
-    async def get(self, workspace_id: uuid.UUID, artifact_id: uuid.UUID) -> Artifact | None:
-        statement = select(Artifact).where(
-            Artifact.workspace_id == workspace_id, Artifact.id == artifact_id
+    async def get_with_owner(
+        self, workspace_id: uuid.UUID, artifact_id: uuid.UUID
+    ) -> tuple[Artifact, uuid.UUID | None] | None:
+        """The artifact and the creator of its conversation (who may see it)."""
+        statement = (
+            select(Artifact, Conversation.created_by)
+            .join(Conversation, Conversation.id == Artifact.conversation_id)
+            .where(Artifact.workspace_id == workspace_id, Artifact.id == artifact_id)
         )
-        return (await self._session.execute(statement)).scalar_one_or_none()
+        row = (await self._session.execute(statement)).one_or_none()
+        return (row[0], row[1]) if row else None
 
     async def link_to_message(
         self, workspace_id: uuid.UUID, artifact_ids: Sequence[uuid.UUID], message_id: uuid.UUID

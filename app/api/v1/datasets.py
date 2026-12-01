@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
-from app.api.deps import CurrentWorkspace, DatasetServiceDep
+from app.api.deps import DatasetReader, DatasetServiceDep, DatasetWriter
 from app.schemas.datasets import DatasetDetail, DatasetList, DatasetRead, DatasetUploadResponse
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=DatasetUploadResponse)
 async def upload_dataset(
-    workspace: CurrentWorkspace,
+    workspace: DatasetWriter,
     service: DatasetServiceDep,
     file: Annotated[UploadFile, File(description="CSV, Excel (.xlsx), JSON or Parquet")],
     name: Annotated[str | None, Form(max_length=200)] = None,
@@ -31,7 +31,7 @@ async def upload_dataset(
 
 @router.get("", response_model=DatasetList)
 async def list_datasets(
-    workspace: CurrentWorkspace,
+    workspace: DatasetReader,
     service: DatasetServiceDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -47,13 +47,13 @@ async def list_datasets(
 
 @router.get("/{dataset_id}", response_model=DatasetDetail)
 async def get_dataset(
-    dataset_id: uuid.UUID, workspace: CurrentWorkspace, service: DatasetServiceDep
+    dataset_id: uuid.UUID, workspace: DatasetReader, service: DatasetServiceDep
 ) -> DatasetDetail:
     return DatasetDetail.model_validate(await service.get(workspace, dataset_id))
 
 
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_dataset(
-    dataset_id: uuid.UUID, workspace: CurrentWorkspace, service: DatasetServiceDep
+    dataset_id: uuid.UUID, workspace: DatasetWriter, service: DatasetServiceDep
 ) -> None:
     await service.delete(workspace, dataset_id)

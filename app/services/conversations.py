@@ -11,8 +11,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.service import HistoryMessage
+from app.auth.permissions import Permission
 from app.core.config import Settings
-from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
@@ -63,7 +64,9 @@ class ConversationService:
                     "One or more datasets were not found.",
                     details={"dataset_ids": [str(m) for m in missing]},
                 )
-        conversation = Conversation(workspace_id=workspace.id, title=title)
+        conversation = Conversation(
+            workspace_id=workspace.id, title=title, created_by=workspace.user_id
+        )
         self._conversations.add(conversation)
         await self._conversations.flush()
         await self._conversations.set_datasets(conversation.id, wanted)
@@ -102,6 +105,11 @@ class ConversationService:
                 details={"max_chars": self._settings.message_max_chars},
             )
         conversation = await self._get(workspace, conversation_id)
+        if conversation.created_by != workspace.user_id:
+            # Admins may read others' conversations, but only the creator may continue one.
+            raise PermissionDeniedError(
+                "Only the person who started this conversation can add to it."
+            )
         history_rows = list(await self._conversations.messages(conversation.id))
         if history_rows and self._awaiting_answer(history_rows[-1]):
             raise ConflictError("An answer is still being generated for this conversation.")
@@ -148,8 +156,12 @@ class ConversationService:
         )
 
     async def _get(self, workspace: WorkspaceContext, conversation_id: uuid.UUID) -> Conversation:
+        """A conversation the caller may see: their own, or any with read-all permission.
+
+        Others' conversations are reported as not found, so ids cannot be probed.
+        """
         conversation = await self._conversations.get(workspace.id, conversation_id)
-        if conversation is None:
+        if conversation is None or not can_see_conversation(workspace, conversation.created_by):
             raise NotFoundError("Conversation not found.")
         return conversation
 
@@ -158,3 +170,7 @@ class ConversationService:
             return False
         age = datetime.now(UTC) - last.created_at
         return age < timedelta(seconds=self._settings.agent_run_timeout_s)
+
+
+def can_see_conversation(workspace: WorkspaceContext, created_by: uuid.UUID | None) -> bool:
+    return created_by == workspace.user_id or workspace.can(Permission.CONVERSATIONS_READ_ALL)

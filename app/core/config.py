@@ -3,7 +3,6 @@
 from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
-from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -63,9 +62,14 @@ class Settings(BaseSettings):
     executor_max_artifacts: int = Field(default=5, ge=0)
     executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
 
-    # Development workspace: every request uses it until authentication arrives in Phase 2.
-    dev_workspace_id: UUID = UUID("00000000-0000-4000-8000-000000000001")
-    dev_workspace_name: str = "Development"
+    # Authentication (OIDC access tokens from Keycloak)
+    auth_issuer: str = "http://localhost:8080/realms/bella"
+    auth_jwks_url: str | None = None
+    """Where to fetch signing keys; defaults to the issuer's. Differs in Docker, where the
+    API reaches Keycloak by service name while tokens name the public URL as issuer."""
+    auth_audience: str = "bella-api"
+    auth_leeway_s: int = Field(default=30, ge=0)
+    auth_jwks_cache_s: int = Field(default=300, ge=10)
 
     # LLM provider: NVIDIA NIM (OpenAI-compatible API)
     nvidia_api_key: SecretStr | None = None
@@ -95,6 +99,10 @@ class Settings(BaseSettings):
         if value is None or not value.get_secret_value().strip():
             return None
         return value
+
+    @property
+    def jwks_url(self) -> str:
+        return self.auth_jwks_url or f"{self.auth_issuer}/protocol/openid-connect/certs"
 
     @property
     def is_production(self) -> bool:

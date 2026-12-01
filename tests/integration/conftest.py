@@ -11,6 +11,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import cast
 
 import anyio
 import pytest
@@ -24,9 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.agent.service import AgentService
-from app.api.deps import get_current_workspace, get_db_session
+from app.api.deps import get_db_session
+from app.auth.tokens import TokenVerifier
 from app.core.config import Environment, Settings, get_settings
-from app.db.models import Workspace
+from app.db.models import User, Workspace, WorkspaceMembership, WorkspaceRole
 from app.db.session import create_session_factory
 from app.executor import CodeExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
@@ -35,7 +37,7 @@ from app.main import create_app
 from app.services.artifacts import ArtifactService
 from app.services.background import BackgroundTasks
 from app.services.turns import TurnRunner
-from app.services.workspaces import WorkspaceContext
+from tests.tokens import StaticKeys, make_token
 
 TEST_DATABASE_URL = os.environ.get(
     "BELLA_TEST_DATABASE_URL", "postgresql+asyncpg://bella:bella@localhost:5432/bella_test"
@@ -118,6 +120,34 @@ async def workspace(db_session: AsyncSession) -> Workspace:
 
 
 @pytest.fixture
+async def user(
+    db_session: AsyncSession, workspace: Workspace, integration_settings: Settings
+) -> User:
+    """The owner of `workspace`; `api_client` signs in as this user."""
+    user = User(
+        issuer=integration_settings.auth_issuer,
+        subject=f"test-{uuid.uuid4()}",
+        email="alice@example.com",
+        display_name="Alice",
+    )
+    db_session.add(user)
+    await db_session.flush()
+    db_session.add(
+        WorkspaceMembership(workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER)
+    )
+    await db_session.flush()
+    return user
+
+
+def auth_headers(settings: Settings, user: User, workspace_id: uuid.UUID | None) -> dict[str, str]:
+    token = make_token(settings, subject=user.subject, email=user.email, name=user.display_name)
+    headers = {"Authorization": f"Bearer {token}"}
+    if workspace_id is not None:
+        headers["X-Workspace-ID"] = str(workspace_id)
+    return headers
+
+
+@pytest.fixture
 async def storage(integration_settings: Settings) -> AsyncIterator[ObjectStorage]:
     async with create_object_storage(integration_settings) as object_storage:
         await object_storage.ensure_bucket()
@@ -130,19 +160,28 @@ async def api_client(
     db_session: AsyncSession,
     storage: ObjectStorage,
     workspace: Workspace,
+    user: User,
 ) -> AsyncIterator[AsyncClient]:
-    """The real app, wired to the rolled-back test session, real MinIO and `workspace`."""
+    """The real app on the rolled-back test session and real MinIO, signed in as `user`
+    (owner of `workspace`) with real token verification against a test key."""
     app = create_app(integration_settings)
     app.state.storage = storage
+    app.state.token_verifier = TokenVerifier(StaticKeys(), integration_settings)
 
     async def test_session() -> AsyncIterator[AsyncSession]:
         yield db_session
 
     app.dependency_overrides[get_db_session] = test_session
-    app.dependency_overrides[get_current_workspace] = lambda: WorkspaceContext(id=workspace.id)
     transport = ASGITransport(app=app, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers=auth_headers(integration_settings, user, workspace.id),
+    ) as client:
         yield client
+
+
+LIVE_WORKSPACE = object()
 
 
 @dataclass
@@ -158,11 +197,37 @@ class LiveApp:
     storage: ObjectStorage
     background: BackgroundTasks
     workspace_id: uuid.UUID
+    owner: User
+
+    async def add_user(self, role: WorkspaceRole | None, email: str = "bob@example.com") -> User:
+        """A second user; with a role they join the live workspace, else only their own."""
+        async with self.session_factory() as session:
+            user = User(
+                issuer=self.settings.auth_issuer,
+                subject=f"test-{uuid.uuid4()}",
+                email=email,
+                display_name=email.split("@")[0],
+            )
+            session.add(user)
+            await session.flush()
+            if role is not None:
+                session.add(
+                    WorkspaceMembership(workspace_id=self.workspace_id, user_id=user.id, role=role)
+                )
+            await session.commit()
+        return user
 
     @asynccontextmanager
     async def client(
-        self, generator: ChatGenerator | None, executor: CodeExecutor | None = None
+        self,
+        generator: ChatGenerator | None,
+        executor: CodeExecutor | None = None,
+        *,
+        as_user: User | None = None,
+        workspace_id: uuid.UUID | object | None = LIVE_WORKSPACE,
     ) -> AsyncIterator[AsyncClient]:
+        """``as_user`` need not exist yet (first login); ``workspace_id=None`` sends no
+        X-Workspace-ID header."""
         app = create_app(self.settings)
         artifact_service = ArtifactService(self.session_factory, self.storage)
         agent = AgentService(
@@ -178,11 +243,15 @@ class LiveApp:
             self.session_factory, agent, artifact_service, self.settings
         )
         app.state.background = self.background
-        app.dependency_overrides[get_current_workspace] = lambda: WorkspaceContext(
-            id=self.workspace_id
-        )
+        app.state.token_verifier = TokenVerifier(StaticKeys(), self.settings)
         transport = ASGITransport(app=app, raise_app_exceptions=False)
-        async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+        selected = self.workspace_id if workspace_id is LIVE_WORKSPACE else workspace_id
+        headers = auth_headers(
+            self.settings, as_user or self.owner, cast(uuid.UUID | None, selected)
+        )
+        async with AsyncClient(
+            transport=transport, base_url="http://test", headers=headers
+        ) as http_client:
             yield http_client
 
 
@@ -194,14 +263,28 @@ async def live(
     session_factory = create_session_factory(engine)
     async with session_factory() as session:
         workspace = Workspace(name="Live workspace")
-        session.add(workspace)
+        owner = User(
+            issuer=integration_settings.auth_issuer,
+            subject=f"test-{uuid.uuid4()}",
+            email="alice@example.com",
+            display_name="Alice",
+        )
+        session.add_all([workspace, owner])
+        await session.flush()
+        session.add(
+            WorkspaceMembership(
+                workspace_id=workspace.id, user_id=owner.id, role=WorkspaceRole.OWNER
+            )
+        )
         await session.commit()
     try:
         async with anyio.create_task_group() as task_group:
             background = BackgroundTasks(task_group)
-            yield LiveApp(integration_settings, session_factory, storage, background, workspace.id)
+            yield LiveApp(
+                integration_settings, session_factory, storage, background, workspace.id, owner
+            )
             await background.shutdown(grace_s=30)
     finally:
         async with engine.begin() as connection:
-            await connection.execute(text("TRUNCATE workspaces CASCADE"))
+            await connection.execute(text("TRUNCATE workspaces, users CASCADE"))
         await engine.dispose()

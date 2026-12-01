@@ -4,20 +4,28 @@ from collections.abc import AsyncIterator
 from functools import partial
 from typing import Annotated, cast
 
-from fastapi import Depends, Request
+import structlog
+from fastapi import Depends, Header, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth.permissions import Permission
+from app.auth.tokens import Principal, TokenVerifier
 from app.core.config import Settings
+from app.core.errors import AuthenticationError
+from app.db.models import User
 from app.infra.storage import ObjectStore
 from app.repositories.datasets import DatasetRepository
-from app.repositories.workspaces import WorkspaceRepository
 from app.services.artifacts import ArtifactService
 from app.services.background import BackgroundTasks
 from app.services.conversations import ConversationService
 from app.services.datasets import DatasetService
-from app.services.health import HealthChecker, check_database, check_redis
+from app.services.health import HealthCheck, HealthChecker, check_database, check_redis
+from app.services.identity import IdentityService
 from app.services.turns import TurnRunner
-from app.services.workspaces import WorkspaceContext, resolve_dev_workspace
+from app.services.workspaces import WorkspaceContext, WorkspaceService
+
+WORKSPACE_HEADER = "X-Workspace-ID"
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -32,31 +40,85 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 def get_health_checker(request: Request) -> HealthChecker:
     state = request.app.state
-    return HealthChecker(
-        {
-            "database": partial(check_database, state.engine),
-            "redis": partial(check_redis, state.redis),
-            "storage": state.storage.ping,
-        },
-        timeout_s=state.settings.health_check_timeout_s,
-    )
+    checks: dict[str, HealthCheck] = {
+        "database": partial(check_database, state.engine),
+        "redis": partial(check_redis, state.redis),
+        "storage": state.storage.ping,
+    }
+    if getattr(state, "jwks", None) is not None:
+        checks["auth"] = state.jwks.ping
+    return HealthChecker(checks, timeout_s=state.settings.health_check_timeout_s)
 
 
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 HealthCheckerDep = Annotated[HealthChecker, Depends(get_health_checker)]
 
+# auto_error=False: a missing token must produce our error envelope, not FastAPI's 403.
+_bearer = HTTPBearer(auto_error=False, description="Access token from Keycloak")
 
-async def get_current_workspace(session: DbSession, settings: SettingsDep) -> WorkspaceContext:
-    """The workspace this request acts in.
 
-    Phase 1: the fixed development workspace. Phase 2 replaces only this function with
-    one that reads the authenticated user's workspace from their token.
-    """
-    return await resolve_dev_workspace(WorkspaceRepository(session), settings)
+async def get_principal(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise AuthenticationError("An access token is required.")
+    verifier = cast(TokenVerifier, request.app.state.token_verifier)
+    return await verifier.verify(credentials.credentials)
+
+
+async def get_current_user(
+    principal: Annotated[Principal, Depends(get_principal)], session: DbSession
+) -> User:
+    user = await IdentityService(session).resolve(principal)
+    structlog.contextvars.bind_contextvars(user_id=str(user.id))
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_workspace_service(session: DbSession) -> WorkspaceService:
+    return WorkspaceService(session)
+
+
+WorkspaceServiceDep = Annotated[WorkspaceService, Depends(get_workspace_service)]
+
+
+async def get_current_workspace(
+    user: CurrentUser,
+    service: WorkspaceServiceDep,
+    workspace_id: Annotated[
+        str | None,
+        Header(
+            alias=WORKSPACE_HEADER,
+            description="Workspace to act in. Optional if you belong to exactly one.",
+        ),
+    ] = None,
+) -> WorkspaceContext:
+    context = await service.context(user, workspace_id)
+    structlog.contextvars.bind_contextvars(workspace_id=str(context.id))
+    return context
 
 
 CurrentWorkspace = Annotated[WorkspaceContext, Depends(get_current_workspace)]
+
+
+class Require:
+    """Dependency that resolves the workspace and checks one permission."""
+
+    def __init__(self, permission: Permission) -> None:
+        self.permission = permission
+
+    def __call__(self, context: CurrentWorkspace) -> WorkspaceContext:
+        context.require(self.permission)
+        return context
+
+
+DatasetReader = Annotated[WorkspaceContext, Depends(Require(Permission.DATASETS_READ))]
+DatasetWriter = Annotated[WorkspaceContext, Depends(Require(Permission.DATASETS_WRITE))]
+ConversationUser = Annotated[WorkspaceContext, Depends(Require(Permission.CONVERSATIONS_USE))]
 
 
 def get_storage(request: Request) -> ObjectStore:

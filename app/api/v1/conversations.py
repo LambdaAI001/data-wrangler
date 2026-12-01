@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from app.api.deps import (
     BackgroundDep,
     ConversationServiceDep,
-    CurrentWorkspace,
+    ConversationUser,
     SettingsDep,
     TurnRunnerDep,
 )
@@ -46,7 +46,7 @@ The answer is generated and saved even if the client disconnects.
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=ConversationRead)
 async def create_conversation(
-    payload: ConversationCreate, workspace: CurrentWorkspace, service: ConversationServiceDep
+    payload: ConversationCreate, workspace: ConversationUser, service: ConversationServiceDep
 ) -> ConversationRead:
     view = await service.create(workspace, payload.title, payload.dataset_ids)
     return _conversation(view)
@@ -54,7 +54,7 @@ async def create_conversation(
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)
 async def get_conversation(
-    conversation_id: uuid.UUID, workspace: CurrentWorkspace, service: ConversationServiceDep
+    conversation_id: uuid.UUID, workspace: ConversationUser, service: ConversationServiceDep
 ) -> ConversationDetail:
     view = await service.get(workspace, conversation_id)
     return ConversationDetail(
@@ -77,7 +77,7 @@ async def get_conversation(
 async def post_message(
     conversation_id: uuid.UUID,
     payload: MessageCreate,
-    workspace: CurrentWorkspace,
+    workspace: ConversationUser,
     service: ConversationServiceDep,
     runner: TurnRunnerDep,
     background: BackgroundDep,

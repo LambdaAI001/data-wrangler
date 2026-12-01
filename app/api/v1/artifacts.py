@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import ArtifactServiceDep, CurrentWorkspace
+from app.api.deps import ArtifactServiceDep, ConversationUser
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/artifacts", tags=["artifacts"])
     responses={200: {"content": {"image/png": {}}}},
 )
 async def get_artifact(
-    artifact_id: uuid.UUID, workspace: CurrentWorkspace, service: ArtifactServiceDep
+    artifact_id: uuid.UUID, workspace: ConversationUser, service: ArtifactServiceDep
 ) -> StreamingResponse:
     """Stream the file from storage after checking it belongs to the caller's workspace."""
     artifact, chunks = await service.open(workspace, artifact_id)

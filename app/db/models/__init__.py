@@ -3,6 +3,7 @@
 from app.db.models.artifact import Artifact
 from app.db.models.conversation import Conversation, Message, MessageRole, conversation_datasets
 from app.db.models.dataset import Dataset, DatasetStatus
+from app.db.models.user import User, WorkspaceMembership, WorkspaceRole
 from app.db.models.workspace import Workspace
 
 __all__ = [
@@ -12,6 +13,9 @@ __all__ = [
     "DatasetStatus",
     "Message",
     "MessageRole",
+    "User",
     "Workspace",
+    "WorkspaceMembership",
+    "WorkspaceRole",
     "conversation_datasets",
 ]

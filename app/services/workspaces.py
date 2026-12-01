@@ -1,46 +1,161 @@
-"""Workspace resolution.
-
-Until Phase 2 every request runs in one fixed development workspace. This module is the
-only place that knows that; Phase 2 swaps it for the authenticated user's workspace.
-"""
+"""Workspaces, membership and the per-request workspace context."""
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 import structlog
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
-from app.core.errors import ServiceUnavailableError
-from app.db.models import Workspace
+from app.auth.permissions import ROLE_RANK, Permission, has_permission
+from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
+from app.db.models import User, Workspace, WorkspaceMembership, WorkspaceRole
+from app.repositories.users import MembershipRepository, UserRepository
 
 logger = structlog.get_logger(__name__)
+
+_NOT_FOUND = "Workspace not found."
 
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceContext:
-    """The workspace a request acts in. Every tenant-owned query filters on ``id``."""
+    """Who is acting, in which workspace, with which role. Every service call takes one."""
 
     id: uuid.UUID
+    user_id: uuid.UUID
+    role: WorkspaceRole
+
+    def can(self, permission: Permission) -> bool:
+        return has_permission(self.role, permission)
+
+    def require(self, permission: Permission) -> None:
+        if not self.can(permission):
+            raise PermissionDeniedError(
+                "Your role in this workspace does not allow this action.",
+                details={"required": permission.value, "role": self.role.value},
+            )
 
 
-class WorkspaceLookup(Protocol):
-    async def get(self, workspace_id: uuid.UUID) -> Workspace | None: ...
+@dataclass(frozen=True, slots=True)
+class Member:
+    user: User
+    membership: WorkspaceMembership
 
 
-async def resolve_dev_workspace(
-    repository: WorkspaceLookup, settings: Settings
-) -> WorkspaceContext:
-    """Return the seeded development workspace.
+class WorkspaceService:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._users = UserRepository(session)
+        self._memberships = MembershipRepository(session)
 
-    Refuses to run in production: a shared workspace there would put every caller's data
-    in one tenant.
-    """
-    if settings.is_production:
-        logger.error("dev_workspace_used_in_production")
-        raise ServiceUnavailableError("No workspace is available for this request.")
-    workspace = await repository.get(settings.dev_workspace_id)
-    if workspace is None:
-        logger.error("dev_workspace_missing", hint="run: python -m app.seed")
-        raise ServiceUnavailableError("No workspace is available for this request.")
-    return WorkspaceContext(id=workspace.id)
+    async def context(self, user: User, workspace_id: str | None) -> WorkspaceContext:
+        """Resolve the workspace for a request.
+
+        Without an explicit id, a user with exactly one workspace uses it. A workspace the
+        user does not belong to is reported as not found, so ids cannot be probed.
+        """
+        if workspace_id is None:
+            workspaces = await self._memberships.workspaces_of(user.id)
+            if len(workspaces) != 1:
+                raise BadRequestError("Select a workspace with the X-Workspace-ID header.")
+            workspace, role = workspaces[0]
+            return WorkspaceContext(id=workspace.id, user_id=user.id, role=role)
+        try:
+            wanted = uuid.UUID(workspace_id)
+        except ValueError as exc:
+            raise NotFoundError(_NOT_FOUND) from exc
+        return await self.context_for(user, wanted)
+
+    async def context_for(self, user: User, workspace_id: uuid.UUID) -> WorkspaceContext:
+        membership = await self._memberships.get(workspace_id, user.id)
+        if membership is None:
+            raise NotFoundError(_NOT_FOUND)
+        return WorkspaceContext(id=workspace_id, user_id=user.id, role=membership.role)
+
+    async def list_for(self, user: User) -> Sequence[tuple[Workspace, WorkspaceRole]]:
+        return await self._memberships.workspaces_of(user.id)
+
+    async def create(self, user: User, name: str) -> Workspace:
+        workspace = Workspace(name=name.strip()[:200])
+        self._session.add(workspace)
+        await self._session.flush()
+        self._memberships.add(
+            WorkspaceMembership(
+                workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER
+            )
+        )
+        await self._session.commit()
+        return workspace
+
+    async def members(self, context: WorkspaceContext) -> list[Member]:
+        context.require(Permission.MEMBERS_READ)
+        return [Member(u, m) for u, m in await self._memberships.members_of(context.id)]
+
+    async def add_member(
+        self, context: WorkspaceContext, email: str, role: WorkspaceRole
+    ) -> Member:
+        context.require(Permission.MEMBERS_MANAGE)
+        _check_can_grant(context, role)
+        user = await self._users.get_by_email(email)
+        if user is None:
+            raise NotFoundError(
+                "No Bella user has that email. They need to sign in to Bella once first."
+            )
+        membership = WorkspaceMembership(workspace_id=context.id, user_id=user.id, role=role)
+        self._memberships.add(membership)
+        try:
+            await self._session.commit()
+        except IntegrityError as exc:
+            await self._session.rollback()
+            raise ConflictError("That user is already a member of this workspace.") from exc
+        return Member(user, membership)
+
+    async def change_role(
+        self, context: WorkspaceContext, user_id: uuid.UUID, role: WorkspaceRole
+    ) -> Member:
+        context.require(Permission.MEMBERS_MANAGE)
+        member = await self._member(context, user_id)
+        _check_can_manage(context, member.membership)
+        _check_can_grant(context, role)
+        if member.membership.role is WorkspaceRole.OWNER and role is not WorkspaceRole.OWNER:
+            await self._keep_an_owner(context)
+        member.membership.role = role
+        await self._session.commit()
+        return member
+
+    async def remove_member(self, context: WorkspaceContext, user_id: uuid.UUID) -> None:
+        context.require(Permission.MEMBERS_MANAGE)
+        member = await self._member(context, user_id)
+        _check_can_manage(context, member.membership)
+        if member.membership.role is WorkspaceRole.OWNER:
+            await self._keep_an_owner(context)
+        await self._memberships.delete(member.membership)
+        await self._session.commit()
+
+    async def _member(self, context: WorkspaceContext, user_id: uuid.UUID) -> Member:
+        membership = await self._memberships.get(context.id, user_id)
+        user = await self._users.get(user_id) if membership else None
+        if membership is None or user is None:
+            raise NotFoundError("Member not found.")
+        return Member(user, membership)
+
+    async def _keep_an_owner(self, context: WorkspaceContext) -> None:
+        if await self._memberships.count_owners(context.id) <= 1:
+            raise ConflictError("A workspace must keep at least one owner.")
+
+
+def _check_can_grant(context: WorkspaceContext, role: WorkspaceRole) -> None:
+    """Owners may grant any role; others only roles below their own."""
+    if context.role is WorkspaceRole.OWNER:
+        return
+    if ROLE_RANK[role] >= ROLE_RANK[context.role]:
+        raise PermissionDeniedError(f"Your role cannot grant the '{role.value}' role.")
+
+
+def _check_can_manage(context: WorkspaceContext, target: WorkspaceMembership) -> None:
+    """Owners may manage anyone; others only members ranked below them."""
+    if context.role is WorkspaceRole.OWNER:
+        return
+    if ROLE_RANK[target.role] >= ROLE_RANK[context.role]:
+        raise PermissionDeniedError("Your role cannot change this member.")

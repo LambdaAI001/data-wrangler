@@ -12,6 +12,7 @@ from app.db.models import Artifact
 from app.executor import ArtifactFile
 from app.infra.storage import ObjectStore
 from app.repositories.artifacts import ArtifactRepository
+from app.services.conversations import can_see_conversation
 from app.services.workspaces import WorkspaceContext
 
 logger = structlog.get_logger(__name__)
@@ -61,7 +62,9 @@ class ArtifactService:
     ) -> tuple[Artifact, AsyncIterator[bytes]]:
         """Return the artifact and a stream of its bytes."""
         async with self._session_factory() as session:
-            artifact = await ArtifactRepository(session).get(workspace.id, artifact_id)
-        if artifact is None:
+            found = await ArtifactRepository(session).get_with_owner(workspace.id, artifact_id)
+        # Charts belong to conversations, so they share the conversation's visibility.
+        if found is None or not can_see_conversation(workspace, found[1]):
             raise NotFoundError("Artifact not found.")
+        artifact = found[0]
         return artifact, self._storage.stream(artifact.storage_key)

@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import anyio
+import httpx
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +14,8 @@ from app.agent.llm import build_chat_generator
 from app.agent.service import AgentService
 from app.api.health import router as health_router
 from app.api.v1.router import api_router
+from app.auth.jwks import JwksClient
+from app.auth.tokens import TokenVerifier
 from app.core.config import Environment, Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -44,6 +47,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await _bootstrap_local_storage(storage)
 
         session_factory = create_session_factory(engine)
+
+        http = await stack.enter_async_context(
+            httpx.AsyncClient(timeout=settings.health_check_timeout_s * 2)
+        )
+        jwks = JwksClient(http, settings.jwks_url, settings.auth_jwks_cache_s)
+        app.state.jwks = jwks
+        app.state.token_verifier = TokenVerifier(jwks, settings)
         generator = build_chat_generator(settings)
         if generator is None:
             logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")

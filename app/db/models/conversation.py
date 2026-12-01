@@ -29,9 +29,14 @@ conversation_datasets = Table(
 
 
 class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
+    """Private to its creator; workspace admins and owners can see every conversation."""
+
     __tablename__ = "conversations"
 
     title: Mapped[str | None] = mapped_column(String(255))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
 
 
 class MessageRole(enum.StrEnum):

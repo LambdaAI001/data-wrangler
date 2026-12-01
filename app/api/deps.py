@@ -49,6 +49,8 @@ def get_health_checker(request: Request) -> HealthChecker:
     }
     if getattr(state, "jwks", None) is not None:
         checks["auth"] = state.jwks.ping
+    if getattr(state, "sandbox", None) is not None:
+        checks["sandbox"] = state.sandbox.ping
     return HealthChecker(checks, timeout_s=state.settings.health_check_timeout_s)
 
 

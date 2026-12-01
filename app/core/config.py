@@ -4,7 +4,7 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     rate_limit_messages_per_day: int = Field(default=500, ge=0)
     rate_limit_uploads_per_hour: int = Field(default=60, ge=0)
 
+    # Code sandbox. "subprocess" runs code locally (development only: not a security
+    # boundary); "sandbox" sends it to the isolated sandbox service.
+    executor_backend: Literal["subprocess", "sandbox"] = "subprocess"
+    sandbox_url: str = "http://sandbox:8090"
+    sandbox_token: SecretStr | None = None
+
     # Authentication (OIDC access tokens from Keycloak)
     auth_issuer: str = "http://localhost:8080/realms/bella"
     auth_jwks_url: str | None = None
@@ -109,6 +115,14 @@ class Settings(BaseSettings):
         if value is None or not value.get_secret_value().strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def _sandbox_needs_token(self) -> "Settings":
+        if self.executor_backend == "sandbox" and self.sandbox_token is None:
+            raise ValueError("BELLA_SANDBOX_TOKEN is required when the executor is the sandbox.")
+        if self.is_production and self.executor_backend != "sandbox":
+            raise ValueError("Production must run code in the sandbox (BELLA_EXECUTOR_BACKEND).")
+        return self
 
     @property
     def jwks_url(self) -> str:

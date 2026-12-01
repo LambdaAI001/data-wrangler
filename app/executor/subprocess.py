@@ -18,6 +18,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import anyio
 import structlog
@@ -49,12 +50,55 @@ class ExecutorLimits:
         )
 
 
-class SubprocessExecutor:
-    """Runs each execution in a fresh ``python -I`` process in its own temp directory."""
+@dataclass(frozen=True, slots=True)
+class RunAs:
+    """An unprivileged OS account to run code as (POSIX only; used by the sandbox)."""
 
-    def __init__(self, limits: ExecutorLimits, python: str = sys.executable) -> None:
+    uid: int
+    gid: int
+
+
+# Runs as the code's account after every execution: kills every process that account
+# still has (including daemons the code forked) and deletes every file it left in the
+# shared temp directories, so nothing survives into the next tenant's run.
+_PURGE = """
+import os, shutil, signal, sys
+try:
+    os.kill(-1, signal.SIGKILL)  # every process of this uid except this one
+except ProcessLookupError:
+    pass
+for root in ("/tmp", "/var/tmp", "/dev/shm"):
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        continue
+    for entry in entries:
+        try:
+            if entry.stat(follow_symlinks=False).st_uid != os.getuid():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                os.unlink(entry.path)
+        except OSError:
+            pass
+"""
+
+
+class SubprocessExecutor:
+    """Runs each execution in a fresh ``python -I`` process in its own temp directory.
+
+    With ``run_as`` (inside the sandbox container, whose server runs as a capability-
+    restricted root) the code runs as that account instead, cannot read the server's
+    files or environment, and is purged after every run.
+    """
+
+    def __init__(
+        self, limits: ExecutorLimits, python: str = sys.executable, run_as: RunAs | None = None
+    ) -> None:
         self._limits = limits
         self._python = python
+        self._run_as = run_as
 
     async def execute(
         self, code: str, datasets: Mapping[str, Path], timeout_s: float
@@ -69,9 +113,13 @@ class SubprocessExecutor:
         self, code: str, datasets: dict[str, Path], timeout_s: float
     ) -> ExecutionResult:
         workdir = Path(tempfile.mkdtemp(prefix="bella-exec-"))
+        if self._run_as is not None:
+            workdir.chmod(0o755)  # the server must still read results once it hands it over
         try:
             return self._run_in(workdir, code, datasets, timeout_s)
         finally:
+            if self._run_as is not None:
+                self._purge(self._run_as)
             shutil.rmtree(workdir, ignore_errors=True)
 
     def _run_in(
@@ -99,6 +147,9 @@ class SubprocessExecutor:
         log_path = workdir / "process.log"
         try:
             with log_path.open("wb") as log:
+                if self._run_as is not None:
+                    # Hand the directory over only after the server's own files exist.
+                    _hand_over([artifacts_dir, workdir], self._run_as)
                 completed = subprocess.run(  # noqa: S603  (fixed argv, no shell)
                     [self._python, "-I", str(_RUNNER), str(request_path)],
                     cwd=workdir,
@@ -108,6 +159,7 @@ class SubprocessExecutor:
                     stderr=subprocess.STDOUT,
                     timeout=timeout_s,
                     check=False,
+                    **self._identity(),
                 )
         except subprocess.TimeoutExpired:
             return ExecutionResult(
@@ -128,6 +180,25 @@ class SubprocessExecutor:
             artifacts=self._collect_artifacts(artifacts_dir, report["artifacts"]),
             output_truncated=report["output_truncated"],
         )
+
+    def _identity(self) -> dict[str, Any]:
+        if self._run_as is None:
+            return {}
+        return {"user": self._run_as.uid, "group": self._run_as.gid, "extra_groups": []}
+
+    def _purge(self, run_as: RunAs) -> None:
+        try:
+            subprocess.run(  # noqa: S603
+                [self._python, "-I", "-c", _PURGE],
+                env={"PATH": os.environ.get("PATH", "")},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+                check=False,
+                **self._identity(),
+            )
+        except subprocess.TimeoutExpired:
+            logger.error("executor_purge_timed_out")
 
     def _collect_artifacts(self, directory: Path, names: list[str]) -> list[ArtifactFile]:
         artifacts = []
@@ -161,3 +232,10 @@ class SubprocessExecutor:
             }
         )
         return env
+
+
+def _hand_over(paths: list[Path], run_as: RunAs) -> None:
+    if sys.platform == "win32":
+        raise RuntimeError("Running code as another user is only supported on POSIX systems.")
+    for path in paths:
+        os.chown(path, run_as.uid, run_as.gid)

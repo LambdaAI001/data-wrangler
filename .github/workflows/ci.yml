@@ -31,3 +31,18 @@ jobs:
       - run: uv run pytest -m integration
       - if: failure()
         run: docker compose logs
+
+  # Builds the image and attacks the real sandbox container. Image builds cost Actions
+  # minutes, so this runs on pushes to main only, not on every pull request.
+  sandbox:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - name: Start the sandbox
+        run: docker compose up -d --build --wait sandbox
+      - name: Isolation checks
+        run: docker compose run --rm --no-deps -T api python - < scripts/check_sandbox.py
+      - if: failure()
+        run: docker compose logs sandbox

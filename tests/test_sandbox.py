@@ -1,0 +1,133 @@
+"""The sandbox server and the API's SandboxExecutor, talking in-process.
+
+Account separation (running code as sandbox-runner) only exists in the container; it is
+checked against the real container by scripts/check_sandbox.py.
+"""
+
+import base64
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pandas as pd
+import pytest
+from pydantic import SecretStr
+
+from app.executor.sandbox import SandboxExecutor
+from app.sandbox.server import SandboxSettings, create_app
+
+pytestmark = pytest.mark.anyio
+
+TOKEN = "test-sandbox-token"
+
+
+@pytest.fixture
+async def sandbox_http() -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(SandboxSettings(token=SecretStr(TOKEN), max_artifacts=1, log_json=False))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://sandbox") as client:
+        yield client
+
+
+@pytest.fixture
+def executor(sandbox_http: httpx.AsyncClient) -> SandboxExecutor:
+    return SandboxExecutor(
+        sandbox_http, "http://sandbox", TOKEN, max_artifacts=1, max_artifact_bytes=5_000_000
+    )
+
+
+async def test_runs_code_with_datasets_and_returns_charts(
+    executor: SandboxExecutor, tmp_path: Path
+) -> None:
+    path = tmp_path / "sales.parquet"
+    pd.DataFrame({"amount": [10, 32]}).to_parquet(path)
+
+    result = await executor.execute(
+        "print(df_sales['amount'].sum())\nplt.plot(df_sales['amount'])",
+        {"df_sales": path},
+        timeout_s=60,
+    )
+
+    assert result.ok, result.error
+    assert result.stdout.splitlines()[0] == "42"
+    [chart] = result.artifacts
+    assert chart.data.startswith(b"\x89PNG")
+
+
+async def test_errors_and_timeouts_come_back_as_results(executor: SandboxExecutor) -> None:
+    failed = await executor.execute("1/0", {}, timeout_s=30)
+    slow = await executor.execute("while True: pass", {}, timeout_s=2)
+
+    assert failed.error is not None
+    assert "ZeroDivisionError" in failed.error
+    assert slow.timed_out
+
+
+async def test_requests_need_the_token(sandbox_http: httpx.AsyncClient) -> None:
+    payload = {"request": json.dumps({"code": "print(1)", "timeout_s": 5, "datasets": {}})}
+
+    missing = await sandbox_http.post("/v1/execute", data=payload)
+    wrong = await sandbox_http.post(
+        "/v1/execute", data=payload, headers={"Authorization": "Bearer nope"}
+    )
+
+    assert missing.status_code == 401
+    assert wrong.status_code == 401
+
+
+async def test_malformed_requests_are_rejected(sandbox_http: httpx.AsyncClient) -> None:
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    bad_json = await sandbox_http.post("/v1/execute", data={"request": "{"}, headers=headers)
+    bad_variable = await sandbox_http.post(
+        "/v1/execute",
+        data={
+            "request": json.dumps(
+                {"code": "1", "timeout_s": 5, "datasets": {"os.system('x')": "f"}}
+            )
+        },
+        files={"f": ("a.parquet", b"PAR1", "application/octet-stream")},
+        headers=headers,
+    )
+    assert bad_json.status_code == 400
+    assert bad_variable.status_code == 400
+
+
+async def test_unreachable_sandbox_is_reported_not_raised() -> None:
+    def refuse(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=1, max_artifact_bytes=1000
+        )
+        result = await executor.execute("print(1)", {}, timeout_s=5)
+
+    assert result.error is not None
+    assert "sandbox is unavailable" in result.error
+
+
+async def test_client_does_not_trust_sandbox_artifacts() -> None:
+    # A compromised sandbox must not be able to hand the API arbitrary files.
+    png = base64.b64encode(b"\x89PNG fake image").decode()
+    html = base64.b64encode(b"<script>alert(1)</script>").decode()
+    report = {
+        "stdout": "",
+        "error": None,
+        "artifacts": [
+            {"filename": "../../etc/passwd.png", "content_type": "image/png", "data_b64": png},
+            {"filename": "x.html", "content_type": "text/html", "data_b64": html},
+            {"filename": "y.png", "content_type": "image/png", "data_b64": html},
+            {"filename": "z.png", "content_type": "image/png", "data_b64": "!!not base64"},
+        ],
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=report))
+    ) as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=10, max_artifact_bytes=1000
+        )
+        result = await executor.execute("x", {}, timeout_s=5)
+
+    assert [(a.filename, a.content_type) for a in result.artifacts] == [("passwd.png", "image/png")]

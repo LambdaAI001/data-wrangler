@@ -22,6 +22,8 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.db.session import create_engine, create_session_factory
+from app.executor import CodeExecutor
+from app.executor.sandbox import SandboxExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.cache import create_redis
 from app.infra.rate_limit import RateLimiter
@@ -62,7 +64,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")
         else:
             stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
-        executor = SubprocessExecutor(ExecutorLimits.from_settings(settings))
+        executor: CodeExecutor
+        if settings.executor_backend == "sandbox" and settings.sandbox_token is not None:
+            sandbox = SandboxExecutor(
+                http,
+                settings.sandbox_url,
+                settings.sandbox_token.get_secret_value(),
+                max_artifacts=settings.executor_max_artifacts,
+                max_artifact_bytes=settings.executor_max_artifact_bytes,
+            )
+            app.state.sandbox = sandbox
+            executor = sandbox
+        else:
+            logger.warning("code_runs_without_sandbox", hint="development only")
+            executor = SubprocessExecutor(ExecutorLimits.from_settings(settings))
         artifact_service = ArtifactService(session_factory, storage)
 
         app.state.engine = engine

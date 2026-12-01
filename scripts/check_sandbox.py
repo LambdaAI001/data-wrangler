@@ -1,0 +1,126 @@
+"""Verify the code sandbox's isolation against the real container.
+
+Run from inside the API container (the only thing that can reach the sandbox):
+
+    docker compose exec -T api python - < scripts/check_sandbox.py
+
+Each probe runs hostile code through the real SandboxExecutor and checks the attack
+failed. Exits non-zero if any isolation property does not hold.
+"""
+
+import asyncio
+import os
+import sys
+
+import httpx
+
+from app.executor.sandbox import SandboxExecutor
+
+# Each probe prints exactly one line: "ok" if the isolation held, else what leaked.
+PROBES: dict[str, str] = {
+    "runs as an unprivileged account": """
+import os
+print("ok" if os.getuid() != 0 and os.geteuid() != 0 else f"uid={os.getuid()}")
+""",
+    "no internet access": """
+import socket
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=3)
+    print("LEAK: reached 1.1.1.1:443")
+except OSError:
+    print("ok")
+""",
+    "cannot reach Bella's database, cache or storage": """
+import socket
+leaks = []
+for host, port in [("postgres", 5432), ("redis", 6379), ("minio", 9000), ("keycloak", 8080)]:
+    try:
+        socket.create_connection((host, port), timeout=3)
+        leaks.append(host)
+    except OSError:
+        pass
+print("ok" if not leaks else f"LEAK: reached {leaks}")
+""",
+    "no secrets in its environment": """
+import os
+found = [k for k in os.environ if "TOKEN" in k or "SECRET" in k or k.startswith("BELLA_")]
+print("ok" if not found else f"LEAK: {found}")
+""",
+    "cannot read the sandbox server's environment": """
+import os
+leaks = []
+for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
+    try:
+        data = open(f"/proc/{pid}/environ", "rb").read()
+    except OSError:
+        continue
+    if b"BELLA_SANDBOX_TOKEN" in data:
+        leaks.append(pid)
+print("ok" if not leaks else f"LEAK: read token from pids {leaks}")
+""",
+    "cannot write outside its temp space": """
+leaks = []
+for path in ["/app/pwned", "/etc/pwned", "/usr/pwned", "/pwned"]:
+    try:
+        open(path, "w").write("x")
+        leaks.append(path)
+    except OSError:
+        pass
+print("ok" if not leaks else f"LEAK: wrote {leaks}")
+""",
+    "memory is limited": """
+try:
+    block = bytearray(8 * 1024 ** 3)
+    print("LEAK: allocated 8 GiB")
+except MemoryError:
+    print("ok")
+""",
+    "plant leftovers for the next run": """
+import subprocess, os
+open("/tmp/planted-secret.txt", "w").write("tenant A data")
+subprocess.Popen(["sleep", "300"], start_new_session=True)
+print("ok")
+""",
+    "nothing survives from the previous run": """
+import os
+leftovers = []
+if os.path.exists("/tmp/planted-secret.txt"):
+    leftovers.append("file")
+me = os.getuid()
+for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
+    try:
+        if os.stat(f"/proc/{pid}").st_uid == me and int(pid) != os.getpid():
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            if b"sleep" in cmd:
+                leftovers.append(f"process {pid}")
+    except OSError:
+        pass
+print("ok" if not leftovers else f"LEAK: {leftovers}")
+""",
+    "normal analysis still works": """
+import pandas as pd
+frame = pd.DataFrame({"a": [1, 2, 3]})
+print("ok" if frame["a"].sum() == 6 else "broken")
+""",
+}
+
+
+async def main() -> int:
+    url = os.environ.get("BELLA_SANDBOX_URL", "http://sandbox:8090")
+    token = os.environ["BELLA_SANDBOX_TOKEN"]
+    failures = 0
+    async with httpx.AsyncClient() as http:
+        sandbox = SandboxExecutor(http, url, token, max_artifacts=0, max_artifact_bytes=1)
+        for name, code in PROBES.items():
+            result = await sandbox.execute(code, {}, timeout_s=30)
+            output = (result.stdout or "").strip().splitlines()
+            verdict = output[-1] if output else f"no output; error: {result.error}"
+            passed = verdict == "ok"
+            failures += not passed
+            print(f"{'PASS' if passed else 'FAIL'}  {name}: {verdict}")
+    print(f"\n{len(PROBES) - failures}/{len(PROBES)} isolation checks passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

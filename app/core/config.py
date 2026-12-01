@@ -5,7 +5,7 @@ from functools import lru_cache
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -87,6 +87,14 @@ class Settings(BaseSettings):
     # Conversations
     message_max_chars: int = Field(default=10_000, ge=1)
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
+
+    @field_validator("nvidia_api_key", mode="after")
+    @classmethod
+    def _blank_key_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
+        # `BELLA_NVIDIA_API_KEY=` (as in .env.example) must read as "not configured".
+        if value is None or not value.get_secret_value().strip():
+            return None
+        return value
 
     @property
     def is_production(self) -> bool:

@@ -1,24 +1,30 @@
 """Turn an uploaded file into Parquet tables plus a profile the agent can read.
 
-Everything here is synchronous, CPU-bound pandas work. Callers run it in a worker thread
-so the event loop stays responsive.
+CSV, JSON and Parquet are converted with DuckDB, which streams and spills to disk, so
+files far larger than memory work. Excel is read with pandas (openpyxl), after a guard
+against zip bombs. Every table is then profiled from its Parquet file with DuckDB.
+
+Everything here is synchronous and CPU-bound; callers run it in a worker thread.
+
+SQL here is built only from identifiers and paths escaped by ``_ident``/``_literal`` and
+from integers, never from user-supplied SQL (hence the S608 exemption in pyproject).
 
 Values are kept as uploaded: only empty cells become null. Codes such as ``..``, ``C`` or
 ``NA`` stay visible, because deciding what they mean is the agent's job, not the loader's.
 """
 
-import csv
 import enum
 import json
 import math
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
+import duckdb
 import numpy as np
 import pandas as pd
-import pyarrow as pa
+import pyarrow.parquet as pq
 
 from app.core.errors import BadRequestError, PayloadTooLargeError, UnsupportedMediaTypeError
 
@@ -55,12 +61,34 @@ _FORMATS: dict[str, tuple[FileFormat, frozenset[str]]] = {
 }
 SUPPORTED_EXTENSIONS = tuple(_FORMATS)
 
-# Only genuinely empty cells are missing; see the module docstring.
-_NA_VALUES = [""]
+_NUMERIC_TYPES = (
+    "TINYINT",
+    "SMALLINT",
+    "INTEGER",
+    "BIGINT",
+    "HUGEINT",
+    "UTINYINT",
+    "USMALLINT",
+    "UINTEGER",
+    "UBIGINT",
+    "FLOAT",
+    "DOUBLE",
+    "DECIMAL",
+)
 
 
 class IngestionError(Exception):
     """The file could not be read as a table. The message is safe to show to users."""
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionLimits:
+    xlsx_max_uncompressed_bytes: int = 512 * 1024 * 1024
+    xlsx_max_entries: int = 10_000
+    duckdb_memory_limit: str = "1GB"
+    duckdb_threads: int = 2
+    exact_statistics_max_rows: int = 5_000_000
+    """Above this, distinct counts and quantiles are approximate (and marked so)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +127,11 @@ def validate_upload(
     return file_format, extension
 
 
+def format_of(filename: str) -> FileFormat:
+    """The format of an already-validated upload, from its extension."""
+    return _FORMATS[Path(filename).suffix.lower()][0]
+
+
 def check_content(head: bytes, tail: bytes, file_format: FileFormat, extension: str) -> None:
     """Refuse files whose bytes do not match their extension (e.g. a binary renamed .csv).
 
@@ -116,119 +149,140 @@ def check_content(head: bytes, tail: bytes, file_format: FileFormat, extension: 
 
 
 def prepare_tables(
-    source: BinaryIO,
+    source: Path,
     file_format: FileFormat,
     output_dir: Path,
     sample_rows: int,
-    *,
-    xlsx_max_uncompressed_bytes: int = 512 * 1024 * 1024,
-    xlsx_max_entries: int = 10_000,
+    limits: IngestionLimits | None = None,
 ) -> list[PreparedTable]:
-    """Read ``source``, write each table as Parquet into ``output_dir``, and profile it."""
-    if file_format is FileFormat.XLSX:
-        _check_workbook_size(source, xlsx_max_uncompressed_bytes, xlsx_max_entries)
-    tables = _read_tables(source, file_format)
-    prepared = []
-    for index, (sheet_name, frame) in enumerate(tables):
-        frame = _normalise(frame)
-        path = output_dir / f"table_{index}.parquet"
-        frame.to_parquet(path, index=False, engine="pyarrow")
-        prepared.append(
-            PreparedTable(
-                sheet_name=sheet_name,
-                parquet_path=path,
-                row_count=len(frame),
-                column_count=len(frame.columns),
-                profile=profile_frame(frame, sample_rows),
+    """Convert ``source`` to one Parquet file per table in ``output_dir`` and profile each."""
+    limits = limits or IngestionLimits()
+    with _connect(output_dir, limits) as con:
+        if file_format is FileFormat.XLSX:
+            outputs = _convert_workbook(source, output_dir, limits)
+        else:
+            outputs = [(None, _convert_with_duckdb(con, source, file_format, output_dir))]
+        prepared = []
+        for sheet_name, path in outputs:
+            profile = profile_parquet(con, path, sample_rows, limits.exact_statistics_max_rows)
+            prepared.append(
+                PreparedTable(
+                    sheet_name=sheet_name,
+                    parquet_path=path,
+                    row_count=profile["row_count"],
+                    column_count=profile["column_count"],
+                    profile=profile,
+                )
             )
-        )
     return prepared
 
 
-def _check_workbook_size(source: BinaryIO, max_bytes: int, max_entries: int) -> None:
+# --- conversion -------------------------------------------------------------------------
+
+
+def _connect(workdir: Path, limits: IngestionLimits) -> duckdb.DuckDBPyConnection:
+    spill = workdir / "duckdb-spill"
+    spill.mkdir(exist_ok=True)
+    return duckdb.connect(
+        config={
+            "memory_limit": limits.duckdb_memory_limit,
+            "threads": limits.duckdb_threads,
+            "temp_directory": str(spill),
+            # Never download extensions at runtime.
+            "autoinstall_known_extensions": False,
+            "autoload_known_extensions": False,
+        }
+    )
+
+
+def _convert_with_duckdb(
+    con: duckdb.DuckDBPyConnection, source: Path, file_format: FileFormat, output_dir: Path
+) -> Path:
+    label = file_format.value.upper()
+    path = _literal(source)
+    try:
+        match file_format:
+            case FileFormat.CSV:
+                _load_csv(con, path)
+            case FileFormat.JSON:
+                con.execute(f"CREATE OR REPLACE TABLE src AS SELECT * FROM read_json_auto({path})")
+            case FileFormat.PARQUET:
+                con.execute(f"CREATE OR REPLACE VIEW src AS SELECT * FROM read_parquet({path})")
+        columns = [row[0] for row in con.execute("DESCRIBE src").fetchall()]
+        (rows,) = con.execute("SELECT count(*) FROM src").fetchall()[0]
+    except IngestionError:
+        raise
+    except duckdb.Error as exc:
+        raise IngestionError(f"Could not read the file as {label}.") from exc
+    if rows == 0:
+        raise IngestionError("The file contains no data.")
+
+    selection = ", ".join(
+        f"{_ident(old)} AS {_ident(new)}"
+        for old, new in zip(columns, _unique_names(columns), strict=True)
+    )
+    output = output_dir / "table_0.parquet"
+    con.execute(
+        f"COPY (SELECT {selection} FROM src) TO {_literal(output)} "
+        "(FORMAT parquet, COMPRESSION zstd)"
+    )
+    return output
+
+
+def _load_csv(con: duckdb.DuckDBPyConnection, path: str) -> None:
+    """UTF-8 first, then Latin-1 (which decodes any bytes).
+
+    Types are inferred from a sample; if a later row contradicts the sample (a ``..``
+    deep in a numeric column) the whole file is scanned to infer them instead.
+    """
+    for encoding in ("utf-8", "latin-1"):
+        for sample_size in (20_480, -1):
+            try:
+                con.execute(
+                    "CREATE OR REPLACE TABLE src AS SELECT * FROM read_csv("
+                    f"{path}, header = true, encoding = '{encoding}', sample_size = {sample_size})"
+                )
+                return
+            except duckdb.ConversionException:
+                continue  # the sample guessed a type wrong; rescan everything
+            except duckdb.InvalidInputException as exc:
+                if "unicode" in str(exc).lower():
+                    break  # not UTF-8; try the next encoding
+                raise
+    raise IngestionError("Could not read the file as CSV.")
+
+
+def _convert_workbook(
+    source: Path, output_dir: Path, limits: IngestionLimits
+) -> list[tuple[str | None, Path]]:
+    _check_workbook_size(source, limits.xlsx_max_uncompressed_bytes, limits.xlsx_max_entries)
+    try:
+        sheets = pd.read_excel(
+            source, sheet_name=None, engine="openpyxl", keep_default_na=False, na_values=[""]
+        )
+    except (ValueError, zipfile.BadZipFile, KeyError, OSError) as exc:
+        raise IngestionError("Could not read the file as XLSX.") from exc
+    outputs: list[tuple[str | None, Path]] = []
+    for name, frame in sheets.items():
+        if len(frame) == 0:
+            continue
+        path = output_dir / f"table_{len(outputs)}.parquet"
+        _normalise(frame).to_parquet(path, index=False, engine="pyarrow")
+        outputs.append((str(name), path))
+    if not outputs:
+        raise IngestionError("The file contains no data.")
+    return outputs
+
+
+def _check_workbook_size(source: Path, max_bytes: int, max_entries: int) -> None:
     """Guard against zip bombs: a small .xlsx can expand to gigabytes when opened."""
-    source.seek(0)
     try:
         with zipfile.ZipFile(source) as archive:
             entries = archive.infolist()
     except zipfile.BadZipFile as exc:
         raise IngestionError("Could not read the file as XLSX.") from exc
-    finally:
-        source.seek(0)
     if len(entries) > max_entries or sum(e.file_size for e in entries) > max_bytes:
         raise IngestionError("The workbook is too large to process when uncompressed.")
-
-
-def _read_tables(
-    source: BinaryIO, file_format: FileFormat
-) -> list[tuple[str | None, pd.DataFrame]]:
-    label = file_format.value.upper()
-    try:
-        match file_format:
-            case FileFormat.CSV:
-                tables: list[tuple[str | None, pd.DataFrame]] = [(None, _read_csv(source))]
-            case FileFormat.XLSX:
-                sheets = pd.read_excel(
-                    source,
-                    sheet_name=None,
-                    engine="openpyxl",
-                    keep_default_na=False,
-                    na_values=_NA_VALUES,
-                )
-                tables = [(str(name), frame) for name, frame in sheets.items()]
-            case FileFormat.JSON:
-                tables = [(None, _read_json(source))]
-            case FileFormat.PARQUET:
-                tables = [(None, pd.read_parquet(source, engine="pyarrow"))]
-    except IngestionError:
-        raise
-    except (
-        ValueError,
-        UnicodeError,
-        pd.errors.ParserError,
-        pd.errors.EmptyDataError,
-        zipfile.BadZipFile,
-        pa.ArrowException,
-        csv.Error,
-    ) as exc:
-        raise IngestionError(f"Could not read the file as {label}.") from exc
-
-    non_empty = [(name, frame) for name, frame in tables if not _is_empty(frame)]
-    if not non_empty:
-        raise IngestionError("The file contains no data.")
-    return non_empty
-
-
-def _read_csv(source: BinaryIO) -> pd.DataFrame:
-    # utf-8-sig also strips the byte-order mark Excel adds; Latin-1 decodes any byte
-    # sequence, so it is the last resort.
-    for encoding in ("utf-8-sig", "latin-1"):
-        source.seek(0)
-        try:
-            return pd.read_csv(
-                source,
-                encoding=encoding,
-                keep_default_na=False,
-                na_values=_NA_VALUES,
-                low_memory=False,
-            )
-        except UnicodeDecodeError:
-            continue
-    raise IngestionError("Could not decode the CSV file.")  # pragma: no cover
-
-
-def _read_json(source: BinaryIO) -> pd.DataFrame:
-    source.seek(0)
-    try:
-        return pd.read_json(source)
-    except ValueError:
-        source.seek(0)
-        return pd.read_json(source, lines=True)
-
-
-def _is_empty(frame: pd.DataFrame) -> bool:
-    """A sheet or file with headers but no rows has nothing to analyse."""
-    return len(frame) == 0
 
 
 def _normalise(frame: pd.DataFrame) -> pd.DataFrame:
@@ -246,7 +300,7 @@ def _normalise(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _unique_names(columns: pd.Index) -> list[str]:
+def _unique_names(columns: Any) -> list[str]:
     names: list[str] = []
     seen: dict[str, int] = {}
     for position, raw in enumerate(columns):
@@ -259,56 +313,113 @@ def _unique_names(columns: pd.Index) -> list[str]:
     return names
 
 
-def profile_frame(frame: pd.DataFrame, sample_rows: int) -> dict[str, Any]:
-    """Summarise a frame for ``describe_dataset``. The result is JSON-safe (no NaN/inf)."""
+# --- profiling --------------------------------------------------------------------------
+
+
+def profile_parquet(
+    con: duckdb.DuckDBPyConnection, path: Path, sample_rows: int, exact_max_rows: int
+) -> dict[str, Any]:
+    """Summarise a Parquet file for ``describe_dataset``. JSON-safe (no NaN or infinity).
+
+    ``dtype`` is the pandas dtype the agent will see after loading the file.
+    """
+    con.execute(f"CREATE OR REPLACE VIEW t AS SELECT * FROM read_parquet({_literal(path)})")
+    described = [(row[0], str(row[1])) for row in con.execute("DESCRIBE t").fetchall()]
+    pandas_dtypes = pq.read_schema(path).empty_table().to_pandas().dtypes
+    (row_count,) = con.execute("SELECT count(*) FROM t").fetchall()[0]
+    exact = row_count <= exact_max_rows
+
+    aggregates = []
+    for index, (name, sql_type) in enumerate(described):
+        quoted = _ident(name)
+        distinct = f"count(DISTINCT {quoted})" if exact else f"approx_count_distinct({quoted})"
+        aggregates += [f"count({quoted}) AS n{index}", f"{distinct} AS u{index}"]
+        if sql_type == "VARCHAR":
+            aggregates.append(f"count(TRY_CAST({quoted} AS DOUBLE)) AS d{index}")
+    stats = dict(
+        zip(
+            [part.rsplit(" AS ", 1)[1] for part in aggregates],
+            con.execute(f"SELECT {', '.join(aggregates)} FROM t").fetchall()[0],
+            strict=True,
+        )
+    )
+
     columns = []
-    for name in frame.columns:
-        series = frame[name]
+    numeric_summary: dict[str, Any] = {}
+    for index, (name, sql_type) in enumerate(described):
+        non_null = int(stats[f"n{index}"])
         column: dict[str, Any] = {
-            "name": str(name),
-            "dtype": str(series.dtype),
-            "null_count": int(series.isna().sum()),
-            "unique_count": int(series.nunique(dropna=True)),
+            "name": name,
+            "dtype": str(pandas_dtypes[name]),
+            "null_count": row_count - non_null,
+            "unique_count": int(stats[f"u{index}"]),
         }
-        if not pd.api.types.is_numeric_dtype(series):
-            column.update(_numeric_text_hint(series))
+        if not exact:
+            column["unique_count_approximate"] = True
+        if sql_type == "VARCHAR" and non_null:
+            column.update(_numeric_text_hint(con, name, non_null, int(stats[f"d{index}"])))
+        if sql_type.startswith(_NUMERIC_TYPES) and non_null:
+            numeric_summary[name] = _describe_numeric(con, name, exact)
         columns.append(column)
 
-    numeric = frame.select_dtypes(include="number")
-    summary: Any = {}
-    if not numeric.empty:
-        with np.errstate(invalid="ignore"):  # infinities make std/quantiles NaN; that is fine
-            summary = _records_json(numeric.describe())
-    sample = _records_json(frame.head(sample_rows), orient="records") if sample_rows else []
-    return {
-        "row_count": len(frame),
-        "column_count": len(frame.columns),
-        "columns": columns,
-        "sample_rows": sample,
-        "numeric_summary": summary,
-    }
+    sample = (
+        _records_json(con.execute(f"SELECT * FROM t LIMIT {int(sample_rows)}").df())
+        if sample_rows
+        else []
+    )
+    profile: dict[str, Any] = _finite(
+        {
+            "row_count": row_count,
+            "column_count": len(described),
+            "columns": columns,
+            "sample_rows": sample,
+            "numeric_summary": numeric_summary,
+        }
+    )
+    return profile
 
 
-def _numeric_text_hint(series: pd.Series) -> dict[str, Any]:
+def _numeric_text_hint(
+    con: duckdb.DuckDBPyConnection, name: str, non_null: int, numeric: int
+) -> dict[str, Any]:
     """Flag text columns that are mostly numbers, and show the values that are not.
 
     This is how the agent learns that a column needs ``pd.to_numeric(errors="coerce")``
     and which codes (``..``, ``C``) it will turn into nulls.
     """
-    values = series.dropna()
-    if values.empty:
+    share = numeric / non_null
+    if share < 0.5:
         return {}
-    parsed = pd.to_numeric(values, errors="coerce")
-    numeric_share = float(parsed.notna().mean())
-    if numeric_share < 0.5:
-        return {}
-    non_numeric = values[parsed.isna()].astype(str).unique()[:5].tolist()
-    return {"numeric_text_share": round(numeric_share, 4), "non_numeric_values": non_numeric}
+    column = _ident(name)
+    codes = con.execute(
+        f"SELECT DISTINCT {column} FROM t WHERE {column} IS NOT NULL "
+        f"AND TRY_CAST({column} AS DOUBLE) IS NULL ORDER BY 1 LIMIT 5"
+    ).fetchall()
+    return {
+        "numeric_text_share": round(share, 4),
+        "non_numeric_values": [str(code[0]) for code in codes],
+    }
 
 
-def _records_json(frame: pd.DataFrame, orient: str = "columns") -> Any:
-    raw = frame.to_json(orient=orient, date_format="iso", default_handler=str)  # type: ignore[call-overload]
-    return _finite(json.loads(raw))
+def _describe_numeric(con: duckdb.DuckDBPyConnection, name: str, exact: bool) -> dict[str, Any]:
+    """The same fields as pandas ``describe()``."""
+    column = f"CAST({_ident(name)} AS DOUBLE)"
+    quantile = "quantile_cont" if exact else "approx_quantile"
+    row = con.execute(
+        f"SELECT count({column}), avg({column}), stddev_samp({column}), min({column}), "
+        f"{quantile}({column}, 0.25), {quantile}({column}, 0.5), {quantile}({column}, 0.75), "
+        f"max({column}) FROM t"
+    ).fetchall()[0]
+    keys = ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+    return {
+        key: None if value is None else float(value) for key, value in zip(keys, row, strict=True)
+    }
+
+
+def _records_json(frame: pd.DataFrame) -> Any:
+    with np.errstate(invalid="ignore"):
+        raw = frame.to_json(orient="records", date_format="iso", default_handler=str)
+    return json.loads(raw)
 
 
 def _finite(value: Any) -> Any:
@@ -324,3 +435,11 @@ def _finite(value: Any) -> Any:
 
 def _is_missing(value: Any) -> bool:
     return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _literal(path: Path) -> str:
+    return "'" + path.resolve().as_posix().replace("'", "''") + "'"

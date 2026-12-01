@@ -52,7 +52,12 @@ class Settings(BaseSettings):
     storage_bucket: str = "bella-datasets"
 
     # Datasets
-    max_upload_bytes: int = Field(default=100 * 1024 * 1024, gt=0)
+    max_upload_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
+    max_xlsx_upload_bytes: int = Field(default=200 * 1024 * 1024, gt=0)
+    """Excel is parsed in memory (unlike CSV, JSON and Parquet), so it has a lower cap."""
+    dataset_job_max_attempts: int = Field(default=3, ge=1)
+    duckdb_memory_limit: str = "1GB"
+    duckdb_threads: int = Field(default=2, ge=1)
     max_request_body_bytes: int = Field(default=1024 * 1024, gt=0)
     """Limit for every non-upload request body (JSON)."""
     max_xlsx_uncompressed_bytes: int = Field(default=512 * 1024 * 1024, gt=0)
@@ -77,6 +82,12 @@ class Settings(BaseSettings):
     executor_backend: Literal["subprocess", "sandbox"] = "subprocess"
     sandbox_url: str = "http://sandbox:8090"
     sandbox_token: SecretStr | None = None
+
+    # Background workers
+    worker_concurrency: int = Field(default=4, ge=1)
+    worker_poll_interval_s: float = Field(default=1.0, gt=0)
+    job_lease_s: float = Field(default=60.0, gt=0)
+    job_retry_base_s: float = Field(default=5.0, ge=0)
 
     # Authentication (OIDC access tokens from Keycloak)
     auth_issuer: str = "http://localhost:8080/realms/bella"

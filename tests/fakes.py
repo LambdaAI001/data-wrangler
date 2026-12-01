@@ -223,3 +223,11 @@ class FakeAudit:
                 "details": details or {},
             }
         )
+
+
+class FakeJobs:
+    def __init__(self) -> None:
+        self.enqueued: list[tuple[str, dict[str, Any], int]] = []
+
+    def enqueue(self, kind: str, payload: dict[str, Any], *, max_attempts: int) -> None:
+        self.enqueued.append((kind, payload, max_attempts))

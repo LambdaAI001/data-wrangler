@@ -112,6 +112,17 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # Background jobs (dataset processing). Scale with: docker compose up --scale worker=N
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment: *container-urls
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+
   api:
     build: .
     env_file: .env

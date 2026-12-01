@@ -6,12 +6,26 @@ without blocking the others.
 
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import Job, JobStatus
+
+
+class JobScheduler(Protocol):
+    def enqueue(self, kind: str, payload: dict[str, Any], *, max_attempts: int) -> None: ...
+
+
+class SessionJobs:
+    """Enqueues into a given session, i.e. into the caller's transaction."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    def enqueue(self, kind: str, payload: dict[str, Any], *, max_attempts: int) -> None:
+        enqueue(self._session, kind, payload, max_attempts=max_attempts)
 
 
 def enqueue(

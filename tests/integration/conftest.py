@@ -34,9 +34,12 @@ from app.executor import CodeExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStorage, create_object_storage
+from app.jobs.queue import JobQueue
+from app.jobs.worker import Worker, WorkerConfig
 from app.main import create_app
 from app.services.artifacts import ArtifactService
 from app.services.background import BackgroundTasks
+from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
 from app.services.turns import TurnRunner
 from tests.tokens import StaticKeys, make_token
 
@@ -200,6 +203,19 @@ class LiveApp:
     workspace_id: uuid.UUID
     owner: User
 
+    async def run_jobs(self) -> int:
+        """Run queued jobs with a real worker until none are due; returns how many ran."""
+        processor = DatasetProcessor(self.session_factory, self.storage, self.settings)
+        worker = Worker(
+            JobQueue(self.session_factory),
+            {DATASET_JOB: processor.handle},
+            WorkerConfig(concurrency=1, retry_base_s=0),
+        )
+        ran = 0
+        while await worker.run_once():
+            ran += 1
+        return ran
+
     async def add_user(self, role: WorkspaceRole | None, email: str = "bob@example.com") -> User:
         """A second user; with a role they join the live workspace, else only their own."""
         async with self.session_factory() as session:
@@ -289,5 +305,5 @@ async def live(
             await background.shutdown(grace_s=30)
     finally:
         async with engine.begin() as connection:
-            await connection.execute(text("TRUNCATE workspaces, users CASCADE"))
+            await connection.execute(text("TRUNCATE workspaces, users, jobs CASCADE"))
         await engine.dispose()

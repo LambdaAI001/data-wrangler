@@ -16,6 +16,7 @@ from app.core.errors import AuthenticationError, TooManyRequestsError
 from app.db.models import User
 from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStore
+from app.jobs.queue import SessionJobs
 from app.repositories.datasets import DatasetRepository
 from app.services.artifacts import ArtifactService
 from app.services.audit import AuditLog
@@ -173,7 +174,14 @@ StorageDep = Annotated[ObjectStore, Depends(get_storage)]
 def get_dataset_service(
     session: DbSession, storage: StorageDep, settings: SettingsDep
 ) -> DatasetService:
-    return DatasetService(DatasetRepository(session), storage, session, settings, AuditLog(session))
+    return DatasetService(
+        DatasetRepository(session),
+        storage,
+        session,
+        settings,
+        AuditLog(session),
+        SessionJobs(session),
+    )
 
 
 DatasetServiceDep = Annotated[DatasetService, Depends(get_dataset_service)]

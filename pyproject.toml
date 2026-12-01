@@ -7,6 +7,7 @@ dependencies = [
     "aioboto3>=15.5.0",
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
+    "duckdb>=2.0.1",
     "fastapi>=0.165.0",
     "haystack-ai>=3.5.0",
     "httpx>=0.29.0",
@@ -39,6 +40,8 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+# DuckDB SQL built only from escaped identifiers/paths and integers (see module docstring).
+"app/services/ingestion.py" = ["S608"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

@@ -13,7 +13,7 @@ router = APIRouter(prefix="/datasets", tags=["datasets"])
 
 @router.post(
     "",
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_202_ACCEPTED,
     response_model=DatasetUploadResponse,
     dependencies=[Depends(limit_uploads)],
 )
@@ -23,10 +23,9 @@ async def upload_dataset(
     file: Annotated[UploadFile, File(description="CSV, Excel (.xlsx), JSON or Parquet")],
     name: Annotated[str | None, Form(max_length=200)] = None,
 ) -> DatasetUploadResponse:
-    """Upload a file. Each Excel sheet becomes its own dataset.
-
-    A file that cannot be parsed is still recorded, with status ``failed`` and a reason.
-    """
+    """Upload a file for processing (202). Poll ``GET /datasets/{id}`` until its status is
+    ``ready`` or ``failed`` (with a reason). Each Excel sheet becomes its own dataset; the
+    extra sheets share the returned ``upload_group_id``."""
     group_id, datasets = await service.upload(workspace, file, name)
     return DatasetUploadResponse(
         upload_group_id=group_id,

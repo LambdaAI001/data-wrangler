@@ -52,7 +52,8 @@ async def test_household_net_worth_2007_and_2025(live: LiveApp) -> None:
         upload = await client.post(
             "/api/v1/datasets", files={"file": (Path(CSV_PATH).name, data, "text/csv")}
         )
-        assert upload.status_code == 201, upload.text
+        assert upload.status_code == 202, upload.text
+        await live.run_jobs()
         conversation = await client.post("/api/v1/conversations", json={})
         conversation_id = conversation.json()["id"]
 

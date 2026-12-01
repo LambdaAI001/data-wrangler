@@ -11,8 +11,9 @@ from app.core.errors import BadRequestError, PayloadTooLargeError, UnsupportedMe
 from app.services.ingestion import (
     FileFormat,
     IngestionError,
+    IngestionLimits,
+    PreparedTable,
     prepare_tables,
-    profile_frame,
     validate_upload,
 )
 
@@ -69,15 +70,43 @@ def test_rejects_file_over_limit() -> None:
 # --- conversion -------------------------------------------------------------------------
 
 
-def _prepare(data: bytes, file_format: FileFormat, tmp_path: Path) -> list[pd.DataFrame]:
-    tables = prepare_tables(io.BytesIO(data), file_format, tmp_path, sample_rows=3)
-    return [pd.read_parquet(table.parquet_path) for table in tables]
+def _write(tmp_path: Path, name: str, data: bytes) -> Path:
+    source = tmp_path / name
+    source.write_bytes(data)
+    out = tmp_path / "out"
+    out.mkdir()
+    return source
+
+
+def _tables(
+    tmp_path: Path, name: str, data: bytes, file_format: FileFormat, **limits: object
+) -> list[PreparedTable]:
+    source = _write(tmp_path, name, data)
+    return prepare_tables(
+        source,
+        file_format,
+        tmp_path / "out",
+        sample_rows=3,
+        limits=IngestionLimits(**limits),  # type: ignore[arg-type]
+    )
+
+
+def _frames(tmp_path: Path, name: str, data: bytes, file_format: FileFormat) -> list[pd.DataFrame]:
+    return [pd.read_parquet(t.parquet_path) for t in _tables(tmp_path, name, data, file_format)]
+
+
+def _xlsx(**sheets: pd.DataFrame) -> bytes:
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        for name, frame in sheets.items():
+            frame.to_excel(writer, sheet_name=name, index=False)
+    return buffer.getvalue()
 
 
 def test_csv_keeps_suppression_codes_as_text(tmp_path: Path) -> None:
     data = b"year,value,country\n2007,949278,NA\n2008,..,NZ\n2009,C,\n"
 
-    [frame] = _prepare(data, FileFormat.CSV, tmp_path)
+    [frame] = _frames(tmp_path, "a.csv", data, FileFormat.CSV)
 
     assert frame["value"].tolist() == ["949278", "..", "C"]
     # "NA" (Namibia?) is data; only the empty cell is missing.
@@ -85,49 +114,64 @@ def test_csv_keeps_suppression_codes_as_text(tmp_path: Path) -> None:
     assert pd.isna(frame["country"].iloc[2])
 
 
+def test_csv_code_far_past_the_type_sample_is_kept(tmp_path: Path) -> None:
+    # Regression guard: a sampled type guess (numeric) must not break on a late code.
+    rows = "".join(f"{n},{n}\n" for n in range(30_000))
+    data = f"id,value\n{rows}30000,..\n".encode()
+
+    [frame] = _frames(tmp_path, "late.csv", data, FileFormat.CSV)
+
+    assert len(frame) == 30_001
+    assert frame["value"].iloc[-1] == ".."
+
+
 def test_csv_falls_back_to_latin1(tmp_path: Path) -> None:
     data = "city,temp\nZürich,20\n".encode("latin-1")
 
-    [frame] = _prepare(data, FileFormat.CSV, tmp_path)
+    [frame] = _frames(tmp_path, "l1.csv", data, FileFormat.CSV)
 
     assert frame["city"].iloc[0] == "Zürich"
 
 
 def test_csv_strips_utf8_bom(tmp_path: Path) -> None:
-    [frame] = _prepare(b"\xef\xbb\xbfa,b\n1,2\n", FileFormat.CSV, tmp_path)
+    [frame] = _frames(tmp_path, "bom.csv", b"\xef\xbb\xbfa,b\n1,2\n", FileFormat.CSV)
     assert list(frame.columns) == ["a", "b"]
 
 
-def test_duplicate_and_blank_column_names_are_made_unique(tmp_path: Path) -> None:
+def test_duplicate_and_blank_excel_columns_are_made_unique(tmp_path: Path) -> None:
     frame = pd.DataFrame([[1, 2, 3]], columns=["x", "x", " "])
-    buffer = io.BytesIO()
-    frame.to_excel(buffer, index=False)
 
-    [converted] = _prepare(buffer.getvalue(), FileFormat.XLSX, tmp_path)
+    [converted] = _frames(tmp_path, "d.xlsx", _xlsx(S=frame), FileFormat.XLSX)
 
     assert len(set(converted.columns)) == 3
+
+
+def test_duplicate_and_blank_csv_columns_are_made_unique(tmp_path: Path) -> None:
+    [converted] = _frames(tmp_path, "d.csv", b"x,x,\n1,2,3\n", FileFormat.CSV)
+
+    assert len(set(converted.columns)) == 3
+    assert all(name.strip() for name in converted.columns)
 
 
 def test_excel_sheets_become_separate_tables_and_empty_sheets_are_skipped(
     tmp_path: Path,
 ) -> None:
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        pd.DataFrame({"a": [1, 2]}).to_excel(writer, sheet_name="First", index=False)
-        pd.DataFrame().to_excel(writer, sheet_name="Empty", index=False)
-        pd.DataFrame({"b": ["x"]}).to_excel(writer, sheet_name="Second", index=False)
+    data = _xlsx(
+        First=pd.DataFrame({"a": [1, 2]}),
+        Empty=pd.DataFrame(),
+        Second=pd.DataFrame({"b": ["x"]}),
+    )
 
-    tables = prepare_tables(io.BytesIO(buffer.getvalue()), FileFormat.XLSX, tmp_path, 3)
+    tables = _tables(tmp_path, "b.xlsx", data, FileFormat.XLSX)
 
-    assert [table.sheet_name for table in tables] == ["First", "Second"]
-    assert [table.row_count for table in tables] == [2, 1]
+    assert [t.sheet_name for t in tables] == ["First", "Second"]
+    assert [t.row_count for t in tables] == [2, 1]
 
 
-def test_mixed_type_column_is_stored_as_text(tmp_path: Path) -> None:
-    buffer = io.BytesIO()
-    pd.DataFrame({"v": [1, "x", 2.5, None]}).to_excel(buffer, index=False)
+def test_mixed_type_excel_column_is_stored_as_text(tmp_path: Path) -> None:
+    data = _xlsx(S=pd.DataFrame({"v": [1, "x", 2.5, None]}))
 
-    [frame] = _prepare(buffer.getvalue(), FileFormat.XLSX, tmp_path)
+    [frame] = _frames(tmp_path, "m.xlsx", data, FileFormat.XLSX)
 
     assert frame["v"].tolist()[:3] == ["1", "x", "2.5"]
 
@@ -138,7 +182,7 @@ def test_mixed_type_column_is_stored_as_text(tmp_path: Path) -> None:
     ids=["records", "json-lines"],
 )
 def test_json_records_and_lines(data: bytes, tmp_path: Path) -> None:
-    [frame] = _prepare(data, FileFormat.JSON, tmp_path)
+    [frame] = _frames(tmp_path, "j.json", data, FileFormat.JSON)
     assert frame["a"].tolist() == [1, 2]
 
 
@@ -146,67 +190,84 @@ def test_parquet_round_trip(tmp_path: Path) -> None:
     buffer = io.BytesIO()
     pd.DataFrame({"a": [1.5, 2.5]}).to_parquet(buffer)
 
-    [frame] = _prepare(buffer.getvalue(), FileFormat.PARQUET, tmp_path)
+    [frame] = _frames(tmp_path, "p.parquet", buffer.getvalue(), FileFormat.PARQUET)
 
     assert frame["a"].tolist() == [1.5, 2.5]
 
 
 @pytest.mark.parametrize(
-    ("data", "file_format"),
+    ("name", "data", "file_format"),
     [
-        (b"not a zip", FileFormat.XLSX),
-        (b"{broken", FileFormat.JSON),
-        (b"PAR1 nonsense", FileFormat.PARQUET),
+        ("x.xlsx", b"PK\x03\x04 truncated", FileFormat.XLSX),
+        ("x.json", b"{broken", FileFormat.JSON),
+        ("x.parquet", b"PAR1 nonsense PAR1", FileFormat.PARQUET),
     ],
 )
 def test_unreadable_file_raises_user_safe_error(
-    data: bytes, file_format: FileFormat, tmp_path: Path
+    name: str, data: bytes, file_format: FileFormat, tmp_path: Path
 ) -> None:
     with pytest.raises(IngestionError, match=f"as {file_format.value.upper()}"):
-        _prepare(data, file_format, tmp_path)
-
-
-def test_workbook_that_expands_too_much_is_refused(tmp_path: Path) -> None:
-    buffer = io.BytesIO()
-    pd.DataFrame({"a": range(5_000)}).to_excel(buffer, index=False)
-
-    with pytest.raises(IngestionError, match="too large"):
-        prepare_tables(
-            io.BytesIO(buffer.getvalue()),
-            FileFormat.XLSX,
-            tmp_path,
-            sample_rows=1,
-            xlsx_max_uncompressed_bytes=10_000,  # far below the sheet's expanded size
-        )
+        _tables(tmp_path, name, data, file_format)
 
 
 def test_header_only_csv_has_no_data(tmp_path: Path) -> None:
     with pytest.raises(IngestionError, match="no data"):
-        _prepare(b"a,b\n", FileFormat.CSV, tmp_path)
+        _tables(tmp_path, "h.csv", b"a,b\n", FileFormat.CSV)
+
+
+def test_workbook_that_expands_too_much_is_refused(tmp_path: Path) -> None:
+    data = _xlsx(S=pd.DataFrame({"a": range(5_000)}))
+
+    with pytest.raises(IngestionError, match="too large"):
+        _tables(tmp_path, "big.xlsx", data, FileFormat.XLSX, xlsx_max_uncompressed_bytes=10_000)
 
 
 # --- profiling --------------------------------------------------------------------------
 
 
-def test_profile_flags_numeric_text_and_shows_codes() -> None:
-    frame = pd.DataFrame({"value": ["1", "2", "..", "C", "5"], "label": list("abcde")})
+def test_profile_flags_numeric_text_and_shows_codes(tmp_path: Path) -> None:
+    data = b"value,label\n1,a\n2,b\n..,c\nC,d\n5,e\n"
 
-    profile = profile_frame(frame, sample_rows=2)
+    [table] = _tables(tmp_path, "codes.csv", data, FileFormat.CSV)
 
-    value, label = profile["columns"]
+    value, label = table.profile["columns"]
     assert value["numeric_text_share"] == 0.6
-    assert set(value["non_numeric_values"]) == {"..", "C"}
+    assert value["non_numeric_values"] == ["..", "C"]
+    assert value["dtype"] in ("str", "object")  # what the agent sees in pandas
     assert "numeric_text_share" not in label
-    assert len(profile["sample_rows"]) == 2
+    assert len(table.profile["sample_rows"]) == 3
 
 
-def test_profile_is_json_safe() -> None:
-    frame = pd.DataFrame(
+def test_profile_counts_and_numeric_summary(tmp_path: Path) -> None:
+    data = b"x,y\n1,a\n2,a\n,b\n3,\n"
+
+    [table] = _tables(tmp_path, "s.csv", data, FileFormat.CSV)
+
+    x, y = table.profile["columns"]
+    assert (x["null_count"], x["unique_count"]) == (1, 3)
+    assert (y["null_count"], y["unique_count"]) == (1, 2)
+    summary = table.profile["numeric_summary"]["x"]
+    assert (summary["count"], summary["min"], summary["50%"], summary["max"]) == (3, 1, 2, 3)
+    assert table.row_count == 4
+
+
+def test_large_tables_use_approximate_statistics(tmp_path: Path) -> None:
+    data = b"x\n" + b"".join(f"{n}\n".encode() for n in range(100))
+
+    [table] = _tables(tmp_path, "a.csv", data, FileFormat.CSV, exact_statistics_max_rows=10)
+
+    [column] = table.profile["columns"]
+    assert column["unique_count_approximate"] is True
+    assert 90 <= column["unique_count"] <= 110
+
+
+def test_profile_is_json_safe(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    pd.DataFrame(
         {"x": [1.0, float("inf"), float("nan")], "d": pd.to_datetime(["2020-01-01"] * 3)}
-    )
+    ).to_parquet(buffer)
 
-    profile = profile_frame(frame, sample_rows=3)
+    [table] = _tables(tmp_path, "f.parquet", buffer.getvalue(), FileFormat.PARQUET)
 
-    text = json.dumps(profile, allow_nan=False)  # raises if NaN/inf slipped through
-    assert profile["columns"][0]["null_count"] == 1
+    text = json.dumps(table.profile, allow_nan=False)  # raises if NaN/inf slipped through
     assert "2020-01-01" in text

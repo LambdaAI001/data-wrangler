@@ -1,21 +1,21 @@
-"""DatasetService with in-memory storage and records."""
+"""DatasetService (the API side of uploads) with in-memory storage, records and queue."""
 
-import io
 import uuid
 from dataclasses import dataclass
 
-import pandas as pd
 import pytest
 
 from app.core.config import Settings
-from app.core.errors import NotFoundError, UnsupportedMediaTypeError
-from app.db.models import DatasetStatus, WorkspaceRole
+from app.core.errors import NotFoundError, PayloadTooLargeError, UnsupportedMediaTypeError
+from app.db.models import Dataset, DatasetStatus, WorkspaceRole
+from app.services.dataset_processing import DATASET_JOB
 from app.services.datasets import DatasetService
 from app.services.workspaces import WorkspaceContext
 from tests.fakes import (
     FakeAudit,
     FakeDatasetRecords,
     FakeIncomingFile,
+    FakeJobs,
     FakeStorage,
     FakeTransaction,
 )
@@ -33,46 +33,38 @@ class Harness:
     records: FakeDatasetRecords
     transaction: FakeTransaction
     audit: FakeAudit
+    jobs: FakeJobs
 
 
 @pytest.fixture
 def harness(settings: Settings) -> Harness:
-    storage, records, transaction, audit = (
-        FakeStorage(),
-        FakeDatasetRecords(),
-        FakeTransaction(),
-        FakeAudit(),
-    )
-    service = DatasetService(records, storage, transaction, settings, audit)
-    return Harness(service, storage, records, transaction, audit)
+    storage, records, transaction = FakeStorage(), FakeDatasetRecords(), FakeTransaction()
+    audit, jobs = FakeAudit(), FakeJobs()
+    service = DatasetService(records, storage, transaction, settings, audit, jobs)
+    return Harness(service, storage, records, transaction, audit, jobs)
 
 
-def _workbook(**sheets: pd.DataFrame) -> bytes:
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        for name, frame in sheets.items():
-            frame.to_excel(writer, sheet_name=name, index=False)
-    return buffer.getvalue()
-
-
-async def test_csv_upload_stores_original_and_parquet(harness: Harness) -> None:
-    _, [dataset] = await harness.service.upload(
+async def test_upload_stores_original_and_queues_processing(harness: Harness) -> None:
+    group_id, [dataset] = await harness.service.upload(
         WORKSPACE, FakeIncomingFile("dir/../balance.csv", CSV, "text/csv")
     )
 
-    assert dataset.status is DatasetStatus.READY
+    assert dataset.status is DatasetStatus.PROCESSING
     assert dataset.name == "balance"
     assert dataset.original_filename == "balance.csv"
-    assert (dataset.row_count, dataset.column_count) == (2, 2)
-    assert dataset.profile is not None
-    assert dataset.profile["columns"][1]["non_numeric_values"] == [".."]
-    assert harness.storage.objects[dataset.original_storage_key] == CSV
-    assert dataset.parquet_storage_key in harness.storage.objects
-    assert dataset.original_storage_key.startswith(f"workspaces/{WORKSPACE.id}/")
+    assert dataset.upload_group_id == group_id
     assert dataset.created_by == WORKSPACE.user_id
+    assert harness.storage.objects == {dataset.original_storage_key: CSV}
+    assert dataset.original_storage_key.startswith(f"workspaces/{WORKSPACE.id}/")
+    assert harness.jobs.enqueued == [
+        (
+            DATASET_JOB,
+            {"dataset_id": str(dataset.id)},
+            harness.service._settings.dataset_job_max_attempts,
+        )
+    ]
     [event] = harness.audit.events
     assert event["action"] == "dataset.uploaded"
-    assert event["actor_id"] == WORKSPACE.user_id
     assert event["details"]["dataset_ids"] == [str(dataset.id)]
     assert harness.transaction.commits == 1
 
@@ -84,29 +76,14 @@ async def test_custom_name_is_used(harness: Harness) -> None:
     assert dataset.name == "Household balance sheet"
 
 
-async def test_workbook_sheets_share_original_and_group(harness: Harness) -> None:
-    data = _workbook(Assets=pd.DataFrame({"a": [1]}), Debts=pd.DataFrame({"b": [2]}))
+async def test_excel_has_its_own_lower_size_limit(harness: Harness, settings: Settings) -> None:
+    harness.service._settings = settings.model_copy(update={"max_xlsx_upload_bytes": 10})
 
-    group_id, datasets = await harness.service.upload(
-        WORKSPACE, FakeIncomingFile("book.xlsx", data)
-    )
-
-    assert [d.name for d in datasets] == ["book - Assets", "book - Debts"]
-    assert {d.upload_group_id for d in datasets} == {group_id}
-    assert len({d.original_storage_key for d in datasets}) == 1
-    assert len(harness.storage.objects) == 3  # one original + two parquet files
-
-
-async def test_unparseable_file_is_recorded_as_failed(harness: Harness) -> None:
-    # Passes the content check (zip signature) but is a truncated archive.
-    _, [dataset] = await harness.service.upload(
-        WORKSPACE, FakeIncomingFile("broken.xlsx", b"PK\x03\x04 truncated archive")
-    )
-
-    assert dataset.status is DatasetStatus.FAILED
-    assert dataset.error_message == "Could not read the file as XLSX."
-    assert dataset.parquet_storage_key is None
-    assert dataset.original_storage_key in harness.storage.objects
+    with pytest.raises(PayloadTooLargeError, match="export the sheet as CSV"):
+        await harness.service.upload(
+            WORKSPACE, FakeIncomingFile("big.xlsx", b"PK\x03\x04" + b"x" * 100)
+        )
+    assert harness.storage.objects == {}
 
 
 @pytest.mark.parametrize(
@@ -121,6 +98,7 @@ async def test_content_must_match_extension(harness: Harness, filename: str, dat
     with pytest.raises(UnsupportedMediaTypeError, match="content does not match"):
         await harness.service.upload(WORKSPACE, FakeIncomingFile(filename, data))
     assert harness.storage.objects == {}
+    assert harness.jobs.enqueued == []
 
 
 async def test_control_characters_are_stripped_from_filenames(harness: Harness) -> None:
@@ -136,34 +114,50 @@ async def test_invalid_upload_stores_nothing(harness: Harness) -> None:
 
     assert harness.storage.objects == {}
     assert harness.records.rows == {}
+    assert harness.jobs.enqueued == []
 
 
-async def test_storage_failure_rolls_back_and_removes_uploaded_objects(harness: Harness) -> None:
-    harness.storage.fail_on_upload_file = True
+async def test_failed_commit_removes_the_stored_original(harness: Harness) -> None:
+    async def failing_commit() -> None:
+        raise ConnectionError("database went away")
+
+    harness.transaction.commit = failing_commit  # type: ignore[method-assign]
 
     with pytest.raises(ConnectionError):
         await harness.service.upload(WORKSPACE, FakeIncomingFile("a.csv", CSV, "text/csv"))
 
     assert harness.storage.objects == {}
-    assert harness.records.rows == {}
     assert harness.transaction.rollbacks == 1
 
 
+def _sheet(group: uuid.UUID, original: str, parquet: str) -> Dataset:
+    return Dataset(
+        id=uuid.uuid4(),
+        workspace_id=WORKSPACE.id,
+        name="book",
+        original_filename="book.xlsx",
+        content_type="application/octet-stream",
+        size_bytes=1,
+        upload_group_id=group,
+        original_storage_key=original,
+        parquet_storage_key=parquet,
+        status=DatasetStatus.READY,
+    )
+
+
 async def test_delete_keeps_shared_original_until_last_sheet_is_gone(harness: Harness) -> None:
-    data = _workbook(One=pd.DataFrame({"a": [1]}), Two=pd.DataFrame({"b": [2]}))
-    _, [first, second] = await harness.service.upload(WORKSPACE, FakeIncomingFile("b.xlsx", data))
+    group = uuid.uuid4()
+    first, second = _sheet(group, "orig", "p1"), _sheet(group, "orig", "p2")
+    for dataset in (first, second):
+        harness.records.add(dataset)
+    harness.storage.objects.update({"orig": b"x", "p1": b"1", "p2": b"2"})
 
     await harness.service.delete(WORKSPACE, first.id)
-    assert first.parquet_storage_key not in harness.storage.objects
-    assert first.original_storage_key in harness.storage.objects
+    assert set(harness.storage.objects) == {"orig", "p2"}
 
     await harness.service.delete(WORKSPACE, second.id)
     assert harness.storage.objects == {}
-    assert [e["action"] for e in harness.audit.events] == [
-        "dataset.uploaded",
-        "dataset.deleted",
-        "dataset.deleted",
-    ]
+    assert [e["action"] for e in harness.audit.events] == ["dataset.deleted", "dataset.deleted"]
 
 
 async def test_datasets_of_another_workspace_are_not_found(harness: Harness) -> None:

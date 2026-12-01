@@ -40,11 +40,13 @@ def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-async def _upload(client: AsyncClient) -> str:
+async def _upload(client: AsyncClient, live: LiveApp) -> str:
+    """Upload and process a dataset (processing runs in a worker)."""
     response = await client.post(
         "/api/v1/datasets", files={"file": ("balance.csv", CSV, "text/csv")}
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
+    await live.run_jobs()
     dataset_id: str = response.json()["datasets"][0]["id"]
     return dataset_id
 
@@ -74,7 +76,7 @@ async def test_full_turn_streams_events_persists_and_serves_chart(live: LiveApp)
         answer("Household net worth peaked at **2,616,621**.", model="primary-model"),
     )
     async with live.client(generator) as client:
-        dataset_id = await _upload(client)
+        dataset_id = await _upload(client, live)
         conversation_id = await _conversation(client, [dataset_id])
 
         events = await _ask(client, conversation_id, "What was the peak net worth?")

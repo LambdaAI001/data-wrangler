@@ -15,6 +15,7 @@ FROM python:3.12.16-slim-trixie AS runtime
 RUN groupadd --system bella && useradd --system --gid bella --no-create-home bella
 WORKDIR /app
 ENV PATH="/app/.venv/bin:$PATH" \
+    HAYSTACK_TELEMETRY_ENABLED=False \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 COPY --from=builder /app/.venv /app/.venv

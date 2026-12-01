@@ -91,6 +91,8 @@ class Settings(BaseSettings):
     worker_poll_interval_s: float = Field(default=1.0, gt=0)
     job_lease_s: float = Field(default=60.0, gt=0)
     job_retry_base_s: float = Field(default=5.0, ge=0)
+    worker_shutdown_grace_s: float = Field(default=300.0, ge=0)
+    """On shutdown, running jobs (answers can take minutes) get this long to finish."""
 
     # Authentication (OIDC access tokens from Keycloak)
     auth_issuer: str = "http://localhost:8080/realms/bella"
@@ -121,6 +123,9 @@ class Settings(BaseSettings):
     # Conversations
     message_max_chars: int = Field(default=10_000, ge=1)
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
+    turn_queue_timeout_s: float = Field(default=300.0, gt=0)
+    """How long a streaming client waits for a worker to start its turn."""
+    turn_events_retention_s: int = Field(default=3600, gt=0)
 
     @field_validator("nvidia_api_key", mode="after")
     @classmethod

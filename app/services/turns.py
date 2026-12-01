@@ -1,8 +1,8 @@
-"""Running one conversation turn in the background and reporting it as stream events.
+"""Running one conversation turn in a worker and publishing it as stream events.
 
 Events are ``(name, data)`` pairs; their names and fields are the public streaming
-contract (see the conversations API). The run continues if the client disconnects, and
-its outcome is always saved, as an answer or as an error.
+contract (see the conversations API). They go to the turn's Redis stream, which the API
+relays to the client. The outcome is always saved, as an answer or as an error.
 """
 
 import uuid
@@ -14,15 +14,16 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
-from app.agent.service import AgentOutcome, AgentService, AgentUnavailableError
+from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.db.models import Artifact, Message, MessageRole
+from app.db.models import Artifact, Job, Message, MessageRole
 from app.executor import ArtifactFile
+from app.infra.turn_events import TurnEvents
 from app.repositories.artifacts import ArtifactRepository
 from app.repositories.conversations import ConversationRepository
 from app.services.artifacts import ArtifactService
-from app.services.conversations import Turn
+from app.services.conversations import Turn, TurnLoader
 
 logger = structlog.get_logger(__name__)
 
@@ -39,17 +40,43 @@ class TurnRunner:
         session_factory: async_sessionmaker[AsyncSession],
         agent: AgentService,
         artifacts: ArtifactService,
+        events: TurnEvents,
         settings: Settings,
     ) -> None:
         self._session_factory = session_factory
         self._agent = agent
         self._artifacts = artifacts
+        self._events = events
         self._settings = settings
 
-    def ensure_available(self) -> None:
-        """Fail before anything is saved when no language model is configured."""
-        if not self._agent.available:
-            raise AgentUnavailableError("The language model is not configured.")
+    async def handle(self, job: Job) -> None:
+        """Job handler: answer the turn named by the job, publishing its events."""
+        message_id = uuid.UUID(job.payload["user_message_id"])
+        async with self._session_factory() as session:
+            turn = await TurnLoader(session, self._settings).load(message_id)
+        if turn is None:
+            logger.info("turn_job_skipped", user_message_id=str(message_id))
+            return
+
+        async def publish(event: str, data: dict[str, Any]) -> None:
+            await self._events.publish(str(message_id), event, data)
+
+        await self.run(turn, publish, job.payload.get("request_id"))
+
+    async def abandoned(self, job: Job) -> None:
+        """The worker died mid-answer: save the turn as interrupted and tell the client."""
+        message_id = uuid.UUID(job.payload["user_message_id"])
+        async with self._session_factory() as session:
+            turn = await TurnLoader(session, self._settings).load(message_id)
+        if turn is None:
+            return
+        await self._save(turn, None, _INTERRUPTED)
+        code, message = _INTERRUPTED
+        request_id = job.payload.get("request_id")
+        await self._events.publish(
+            str(message_id), "error", {"code": code, "message": message, "request_id": request_id}
+        )
+        await self._events.publish(str(message_id), "done", {})
 
     async def run(self, turn: Turn, send: SendEvent, request_id: str | None) -> None:
         """Answer the turn, streaming events through ``send``. Never raises."""

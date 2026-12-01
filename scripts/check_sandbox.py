@@ -1,8 +1,8 @@
 """Verify the code sandbox's isolation against the real container.
 
-Run from inside the API container (the only thing that can reach the sandbox):
+Run from inside a worker container (the only service that can reach the sandbox):
 
-    docker compose exec -T api python - < scripts/check_sandbox.py
+    docker compose exec -T worker python - < scripts/check_sandbox.py
 
 Each probe runs hostile code through the real SandboxExecutor and checks the attack
 failed. Exits non-zero if any isolation property does not hold.

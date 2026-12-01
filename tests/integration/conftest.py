@@ -20,6 +20,7 @@ from alembic.config import Config
 from haystack.components.generators.chat.types import ChatGenerator
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
+from redis.asyncio import Redis
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -34,11 +35,12 @@ from app.executor import CodeExecutor
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStorage, create_object_storage
+from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
 from app.main import create_app
 from app.services.artifacts import ArtifactService
-from app.services.background import BackgroundTasks
+from app.services.conversations import TURN_JOB
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
 from app.services.turns import TurnRunner
 from tests.tokens import StaticKeys, make_token
@@ -190,16 +192,17 @@ LIVE_WORKSPACE = object()
 
 @dataclass
 class LiveApp:
-    """The app with real commits (agent runs use their own sessions), Postgres and MinIO.
+    """The API with real commits, Postgres, MinIO and Redis, plus a real worker.
 
-    ``client(generator, executor)`` builds an HTTP client whose agent uses the given
-    (scripted) chat generator, so the NVIDIA API is never called.
+    ``client(generator, executor)`` builds an HTTP client and, for its duration, runs a
+    worker answering turns with the given (scripted) chat generator, so the NVIDIA API is
+    never called. Dataset jobs are run explicitly with ``run_jobs()``.
     """
 
     settings: Settings
     session_factory: async_sessionmaker[AsyncSession]
     storage: ObjectStorage
-    background: BackgroundTasks
+    events: TurnEvents
     workspace_id: uuid.UUID
     owner: User
 
@@ -246,32 +249,43 @@ class LiveApp:
     ) -> AsyncIterator[AsyncClient]:
         """``as_user`` need not exist yet (first login); ``workspace_id=None`` sends no
         X-Workspace-ID header."""
-        app = create_app(self.settings)
+        settings = self.settings
+        if generator is not None:  # the API only checks that a model is configured
+            settings = settings.model_copy(update={"nvidia_api_key": SecretStr("test-key")})
+        app = create_app(settings)
         artifact_service = ArtifactService(self.session_factory, self.storage)
-        agent = AgentService(
-            self.settings,
-            generator,
-            executor or SubprocessExecutor(ExecutorLimits.from_settings(self.settings)),
-            self.storage,
-        )
         app.state.session_factory = self.session_factory
         app.state.storage = self.storage
         app.state.artifact_service = artifact_service
-        app.state.turn_runner = TurnRunner(
-            self.session_factory, agent, artifact_service, self.settings
-        )
-        app.state.background = self.background
-        app.state.token_verifier = TokenVerifier(StaticKeys(), self.settings)
+        app.state.turn_events = self.events
+        app.state.token_verifier = TokenVerifier(StaticKeys(), settings)
         app.state.rate_limiter = rate_limiter
+
+        agent = AgentService(
+            settings,
+            generator,
+            executor or SubprocessExecutor(ExecutorLimits.from_settings(settings)),
+            self.storage,
+        )
+        turns = TurnRunner(self.session_factory, agent, artifact_service, self.events, settings)
+        worker = Worker(
+            JobQueue(self.session_factory),
+            {TURN_JOB: turns.handle},
+            WorkerConfig(concurrency=2, poll_interval_s=0.05, retry_base_s=0),
+        )
+
         transport = ASGITransport(app=app, raise_app_exceptions=False)
         selected = self.workspace_id if workspace_id is LIVE_WORKSPACE else workspace_id
         headers = auth_headers(
             self.settings, as_user or self.owner, cast(uuid.UUID | None, selected)
         )
-        async with AsyncClient(
-            transport=transport, base_url="http://test", headers=headers
-        ) as http_client:
-            yield http_client
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(worker.run)
+            async with AsyncClient(
+                transport=transport, base_url="http://test", headers=headers
+            ) as http_client:
+                yield http_client
+            worker.stop()
 
 
 @pytest.fixture
@@ -296,14 +310,13 @@ async def live(
             )
         )
         await session.commit()
+    redis = Redis.from_url(integration_settings.redis_url.get_secret_value(), decode_responses=True)
+    # A unique prefix keeps runs apart without flushing the database.
+    events = TurnEvents(redis, prefix=f"test:{uuid.uuid4()}", retention_s=300)
     try:
-        async with anyio.create_task_group() as task_group:
-            background = BackgroundTasks(task_group)
-            yield LiveApp(
-                integration_settings, session_factory, storage, background, workspace.id, owner
-            )
-            await background.shutdown(grace_s=30)
+        yield LiveApp(integration_settings, session_factory, storage, events, workspace.id, owner)
     finally:
+        await redis.aclose()
         async with engine.begin() as connection:
             await connection.execute(text("TRUNCATE workspaces, users, jobs CASCADE"))
         await engine.dispose()

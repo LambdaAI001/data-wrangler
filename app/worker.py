@@ -10,15 +10,26 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import anyio
+import httpx
 import structlog
 
+from app.agent.llm import build_chat_generator
+from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.session import create_engine, create_session_factory
+from app.executor import CodeExecutor
+from app.executor.sandbox import SandboxExecutor
+from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
+from app.infra.cache import create_redis
 from app.infra.storage import create_object_storage
+from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
+from app.services.artifacts import ArtifactService
+from app.services.conversations import TURN_JOB
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
+from app.services.turns import TurnRunner
 
 logger = structlog.get_logger(__name__)
 
@@ -31,20 +42,48 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
         stack.push_async_callback(engine.dispose)
         session_factory = create_session_factory(engine)
         storage = await stack.enter_async_context(create_object_storage(settings))
+        redis = create_redis(settings)
+        stack.push_async_callback(redis.aclose)
+        http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
+        generator = build_chat_generator(settings)
+        if generator is None:
+            logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")
+        else:
+            stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
 
         datasets = DatasetProcessor(session_factory, storage, settings)
+        turns = TurnRunner(
+            session_factory,
+            AgentService(settings, generator, build_executor(settings, http), storage),
+            ArtifactService(session_factory, storage),
+            TurnEvents(redis, retention_s=settings.turn_events_retention_s),
+            settings,
+        )
         yield Worker(
             JobQueue(session_factory),
-            handlers={DATASET_JOB: datasets.handle},
-            abandoned_handlers={DATASET_JOB: datasets.abandoned},
+            handlers={DATASET_JOB: datasets.handle, TURN_JOB: turns.handle},
+            abandoned_handlers={DATASET_JOB: datasets.abandoned, TURN_JOB: turns.abandoned},
             config=WorkerConfig(
                 concurrency=settings.worker_concurrency,
                 poll_interval_s=settings.worker_poll_interval_s,
                 lease_s=settings.job_lease_s,
                 retry_base_s=settings.job_retry_base_s,
-                shutdown_grace_s=settings.shutdown_grace_s,
+                shutdown_grace_s=settings.worker_shutdown_grace_s,
             ),
         )
+
+
+def build_executor(settings: Settings, http: httpx.AsyncClient) -> CodeExecutor:
+    if settings.executor_backend == "sandbox" and settings.sandbox_token is not None:
+        return SandboxExecutor(
+            http,
+            settings.sandbox_url,
+            settings.sandbox_token.get_secret_value(),
+            max_artifacts=settings.executor_max_artifacts,
+            max_artifact_bytes=settings.executor_max_artifact_bytes,
+        )
+    logger.warning("code_runs_without_sandbox", hint="development only")
+    return SubprocessExecutor(ExecutorLimits.from_settings(settings))
 
 
 async def _stop_on_signal(worker: Worker) -> None:

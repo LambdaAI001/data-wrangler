@@ -15,12 +15,15 @@ from app.auth.permissions import Permission
 from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
+from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
 from app.services.audit import AuditLog
 from app.services.workspaces import WorkspaceContext
 
 logger = structlog.get_logger(__name__)
+
+TURN_JOB = "turn.run"
 
 _TITLE_CHARS = 80
 
@@ -98,9 +101,14 @@ class ConversationService:
         )
 
     async def start_turn(
-        self, workspace: WorkspaceContext, conversation_id: uuid.UUID, content: str
-    ) -> Turn:
-        """Save the user's message and gather what the agent needs to answer it.
+        self,
+        workspace: WorkspaceContext,
+        conversation_id: uuid.UUID,
+        content: str,
+        request_id: str | None = None,
+    ) -> uuid.UUID:
+        """Save the user's message and queue the agent's answer; returns the message id,
+        which also identifies the turn's event stream.
 
         Only one answer per conversation is generated at a time. A pending turn older than
         the run timeout is treated as abandoned (e.g. the server restarted) and unblocks.
@@ -125,6 +133,8 @@ class ConversationService:
 
         position = history_rows[-1].position + 1 if history_rows else 0
         message = Message(
+            # Assigned here, not at flush: the job enqueued below must carry the real id.
+            id=uuid.uuid4(),
             workspace_id=workspace.id,
             conversation_id=conversation.id,
             position=position,
@@ -138,6 +148,13 @@ class ConversationService:
         self._audit.record_for(
             workspace, "message.created", "conversation", conversation.id, {"chars": len(question)}
         )
+        # One attempt: re-running half an answer would confuse the client and cost tokens.
+        enqueue(
+            self._session,
+            TURN_JOB,
+            {"user_message_id": str(message.id), "request_id": request_id},
+            max_attempts=1,
+        )
         try:
             await self._session.commit()
         except IntegrityError as exc:  # a concurrent request took this position
@@ -146,27 +163,16 @@ class ConversationService:
                 "An answer is still being generated for this conversation."
             ) from exc
 
-        scoped = await self._conversations.dataset_ids(conversation.id)
-        datasets = await self._datasets.list(
-            workspace.id,
-            limit=self._settings.agent_max_datasets,
-            offset=0,
-            status=DatasetStatus.READY,
-            ids=scoped or None,
-        )
-        return Turn(
-            workspace_id=workspace.id,
-            conversation_id=conversation.id,
-            user_message_id=message.id,
-            assistant_position=position + 1,
-            question=question,
-            history=[
-                HistoryMessage(row.role.value, row.content)
-                for row in history_rows
-                if row.content and row.error_message is None
-            ],
-            datasets=list(datasets),
-        )
+        return message.id
+
+    async def turn_events_visible(
+        self, workspace: WorkspaceContext, conversation_id: uuid.UUID, message_id: uuid.UUID
+    ) -> None:
+        """Raise unless ``message_id`` is a user message in a conversation the caller can see."""
+        await self._get(workspace, conversation_id)
+        messages = await self._conversations.messages(conversation_id)
+        if not any(m.id == message_id and m.role is MessageRole.USER for m in messages):
+            raise NotFoundError("Message not found.")
 
     async def _get(self, workspace: WorkspaceContext, conversation_id: uuid.UUID) -> Conversation:
         """A conversation the caller may see: their own, or any with read-all permission.
@@ -187,3 +193,46 @@ class ConversationService:
 
 def can_see_conversation(workspace: WorkspaceContext, created_by: uuid.UUID | None) -> bool:
     return created_by == workspace.user_id or workspace.can(Permission.CONVERSATIONS_READ_ALL)
+
+
+class TurnLoader:
+    """Worker side: rebuild a turn from the database, given its user message."""
+
+    def __init__(self, session: AsyncSession, settings: Settings) -> None:
+        self._session = session
+        self._conversations = ConversationRepository(session)
+        self._datasets = DatasetRepository(session)
+        self._settings = settings
+
+    async def load(self, user_message_id: uuid.UUID) -> Turn | None:
+        """The turn, or None if it no longer needs an answer (deleted or already answered)."""
+        message = await self._session.get(Message, user_message_id)
+        if message is None or message.role is not MessageRole.USER:
+            return None
+        rows = list(await self._conversations.messages(message.conversation_id))
+        if any(row.position > message.position for row in rows):
+            return None  # answered already (e.g. this job was handed back at shutdown)
+        conversation = await self._conversations.get(message.workspace_id, message.conversation_id)
+        if conversation is None:
+            return None
+        scoped = await self._conversations.dataset_ids(conversation.id)
+        datasets = await self._datasets.list(
+            conversation.workspace_id,
+            limit=self._settings.agent_max_datasets,
+            offset=0,
+            status=DatasetStatus.READY,
+            ids=scoped or None,
+        )
+        return Turn(
+            workspace_id=conversation.workspace_id,
+            conversation_id=conversation.id,
+            user_message_id=message.id,
+            assistant_position=message.position + 1,
+            question=message.content,
+            history=[
+                HistoryMessage(row.role.value, row.content)
+                for row in rows
+                if row.position < message.position and row.content and row.error_message is None
+            ],
+            datasets=list(datasets),
+        )

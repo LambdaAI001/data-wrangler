@@ -3,15 +3,12 @@
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
-import anyio
 import httpx
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.agent.llm import build_chat_generator
-from app.agent.service import AgentService
 from app.api.health import router as health_router
 from app.api.v1.router import api_router
 from app.auth.jwks import JwksClient
@@ -22,21 +19,19 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.db.session import create_engine, create_session_factory
-from app.executor import CodeExecutor
-from app.executor.sandbox import SandboxExecutor
-from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.infra.cache import create_redis
 from app.infra.rate_limit import RateLimiter
 from app.infra.storage import ObjectStorage, create_object_storage
+from app.infra.turn_events import TurnEvents
 from app.services.artifacts import ArtifactService
-from app.services.background import BackgroundTasks
-from app.services.turns import TurnRunner
 
 logger = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Clients the API needs. Agent turns and dataset processing run in workers
+    (app.worker), so the API holds no LLM client, code executor or long-running tasks."""
     settings: Settings = app.state.settings
 
     async with AsyncExitStack() as stack:
@@ -45,63 +40,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         redis = create_redis(settings)
         stack.push_async_callback(redis.aclose)
-        app.state.rate_limiter = RateLimiter(redis)
 
         storage = await stack.enter_async_context(create_object_storage(settings))
         if settings.environment is Environment.LOCAL:
             await _bootstrap_local_storage(storage)
 
-        session_factory = create_session_factory(engine)
-
         http = await stack.enter_async_context(
             httpx.AsyncClient(timeout=settings.health_check_timeout_s * 2)
         )
         jwks = JwksClient(http, settings.jwks_url, settings.auth_jwks_cache_s)
-        app.state.jwks = jwks
-        app.state.token_verifier = TokenVerifier(jwks, settings)
-        generator = build_chat_generator(settings)
-        if generator is None:
-            logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")
-        else:
-            stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
-        executor: CodeExecutor
-        if settings.executor_backend == "sandbox" and settings.sandbox_token is not None:
-            sandbox = SandboxExecutor(
-                http,
-                settings.sandbox_url,
-                settings.sandbox_token.get_secret_value(),
-                max_artifacts=settings.executor_max_artifacts,
-                max_artifact_bytes=settings.executor_max_artifact_bytes,
-            )
-            app.state.sandbox = sandbox
-            executor = sandbox
-        else:
-            logger.warning("code_runs_without_sandbox", hint="development only")
-            executor = SubprocessExecutor(ExecutorLimits.from_settings(settings))
-        artifact_service = ArtifactService(session_factory, storage)
+        session_factory = create_session_factory(engine)
 
         app.state.engine = engine
         app.state.session_factory = session_factory
         app.state.redis = redis
         app.state.storage = storage
-        app.state.artifact_service = artifact_service
-        app.state.turn_runner = TurnRunner(
-            session_factory,
-            AgentService(settings, generator, executor, storage),
-            artifact_service,
-            settings,
-        )
-
-        # Entered last, so on shutdown agent runs finish (or are cancelled) before the
-        # database and storage clients above are closed.
-        task_group = await stack.enter_async_context(anyio.create_task_group())
-        background = BackgroundTasks(task_group)
-        app.state.background = background
+        app.state.jwks = jwks
+        app.state.token_verifier = TokenVerifier(jwks, settings)
+        app.state.rate_limiter = RateLimiter(redis)
+        app.state.turn_events = TurnEvents(redis, retention_s=settings.turn_events_retention_s)
+        app.state.artifact_service = ArtifactService(session_factory, storage)
 
         logger.info("application_started", version=__version__, environment=settings.environment)
         yield
-        logger.info("application_stopping", running_turns=background.active)
-        await background.shutdown(settings.shutdown_grace_s)
+        logger.info("application_stopping")
 
 
 async def _bootstrap_local_storage(storage: ObjectStorage) -> None:

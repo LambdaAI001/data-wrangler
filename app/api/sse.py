@@ -1,11 +1,14 @@
-"""Server-Sent Events encoding for streamed agent turns."""
+"""Server-Sent Events for streamed agent turns."""
 
 import json
+import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Protocol
 
-import anyio
-from anyio.streams.memory import MemoryObjectReceiveStream
+import structlog
+from redis.exceptions import RedisError
+
+logger = structlog.get_logger(__name__)
 
 StreamItem = tuple[str, dict[str, Any]]
 
@@ -15,30 +18,60 @@ SSE_HEADERS = {
 }
 
 
+class EventSource(Protocol):
+    def read(self, turn_id: str, *, block_s: float) -> AsyncIterator[StreamItem | None]: ...
+
+
 def encode_event(event: str, data: dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n"
 
 
-async def event_stream(
-    first: StreamItem,
-    items: MemoryObjectReceiveStream[StreamItem],
+async def relay_turn(
+    events: EventSource,
+    turn_id: str,
+    first: StreamItem | None,
+    *,
     heartbeat_s: float,
+    give_up_after_s: float,
 ) -> AsyncIterator[str]:
-    """Yield ``first``, then every item until the sender closes the stream.
+    """Relay a turn's events to the client until ``done``.
 
-    A comment line is sent when nothing has happened for ``heartbeat_s`` seconds, so idle
-    connections are not dropped by proxies while the agent runs long code.
+    A comment line goes out whenever nothing has happened for ``heartbeat_s`` seconds, so
+    proxies keep long-running streams open. If the turn has not finished after
+    ``give_up_after_s`` (no worker picked it up, say), the stream ends with an error; the
+    turn itself is unaffected and its outcome will still be saved.
     """
-    async with items:
+    if first is not None:
         yield encode_event(*first)
-        while True:
-            with anyio.move_on_after(heartbeat_s) as idle:
-                try:
-                    item = await items.receive()
-                except anyio.EndOfStream:
+    deadline = time.monotonic() + give_up_after_s
+    try:
+        async for item in events.read(turn_id, block_s=heartbeat_s):
+            if item is not None:
+                yield encode_event(*item)
+                if item[0] == "done":
                     return
-            if idle.cancelled_caught:
-                yield ": keep-alive\n\n"
                 continue
-            yield encode_event(*item)
+            if time.monotonic() > deadline:
+                yield encode_event(
+                    "error",
+                    {
+                        "code": "stream_timeout",
+                        "message": "The answer is taking longer than expected. "
+                        "Reopen the conversation later to see it.",
+                    },
+                )
+                yield encode_event("done", {})
+                return
+            yield ": keep-alive\n\n"
+    except RedisError:
+        logger.exception("turn_stream_failed", turn_id=turn_id)
+        yield encode_event(
+            "error",
+            {
+                "code": "stream_unavailable",
+                "message": "Live updates are unavailable. "
+                "Reopen the conversation to see the answer.",
+            },
+        )
+        yield encode_event("done", {})

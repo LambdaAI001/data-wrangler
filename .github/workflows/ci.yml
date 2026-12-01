@@ -43,6 +43,6 @@ jobs:
       - name: Start the sandbox
         run: docker compose up -d --build --wait sandbox
       - name: Isolation checks
-        run: docker compose run --rm --no-deps -T api python - < scripts/check_sandbox.py
+        run: docker compose run --rm --no-deps -T worker python - < scripts/check_sandbox.py
       - if: failure()
         run: docker compose logs sandbox

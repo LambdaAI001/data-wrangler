@@ -86,7 +86,7 @@ is **not** a security boundary; use it only for development.
 uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 uv run pytest                          # unit tests: no services, no network
 uv run pytest -m integration           # needs: docker compose up -d postgres redis minio
-docker compose exec -T api python - < scripts/check_sandbox.py   # attacks the sandbox
+docker compose exec -T worker python - < scripts/check_sandbox.py   # attacks the sandbox
 ```
 
 End-to-end smoke test (calls the real NVIDIA API and spends tokens): set

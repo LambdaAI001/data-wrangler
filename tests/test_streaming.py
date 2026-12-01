@@ -1,14 +1,12 @@
-"""SSE encoding, the event stream (heartbeats, end of stream) and background tasks."""
+"""SSE encoding and relaying a turn's events (heartbeats, timeouts, failures)."""
 
 import json
-import math
+from collections.abc import AsyncIterator
 
-import anyio
-import anyio.lowlevel
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
-from app.api.sse import StreamItem, encode_event, event_stream
-from app.services.background import BackgroundTasks
+from app.api.sse import StreamItem, encode_event, relay_turn
 
 pytestmark = pytest.mark.anyio
 
@@ -22,60 +20,57 @@ def test_event_is_encoded_as_named_sse_with_json_data() -> None:
     assert (blank, end) == ("", "")  # JSON escapes newlines, so data stays on one line
 
 
-async def test_stream_sends_heartbeats_while_idle_then_ends() -> None:
-    sender, receiver = anyio.create_memory_object_stream[StreamItem](math.inf)
-    chunks: list[str] = []
+class ScriptedEvents:
+    """An event source that yields a script; ``None`` stands for an idle interval."""
 
-    async def produce() -> None:
-        async with sender:
-            await anyio.sleep(0.25)
-            await sender.send(("done", {}))
+    def __init__(self, *script: StreamItem | Exception | None) -> None:
+        self._script = script
 
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(produce)
-        async for chunk in event_stream(("message_start", {}), receiver, heartbeat_s=0.05):
-            chunks.append(chunk)
+    async def read(self, turn_id: str, *, block_s: float) -> AsyncIterator[StreamItem | None]:
+        for item in self._script:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+            if item is not None and item[0] == "done":
+                return  # like the real reader
+        while True:  # a turn that never finishes
+            yield None
+
+
+async def _relay(events: ScriptedEvents, give_up_after_s: float = 60) -> list[str]:
+    return [
+        chunk
+        async for chunk in relay_turn(
+            events,
+            "turn-1",
+            ("message_start", {"id": 1}),
+            heartbeat_s=0.01,
+            give_up_after_s=give_up_after_s,
+        )
+    ]
+
+
+async def test_relays_events_with_heartbeats_until_done() -> None:
+    chunks = await _relay(
+        ScriptedEvents(None, ("tool_call", {"tool": "run_python"}), None, ("done", {}))
+    )
 
     assert chunks[0].startswith("event: message_start")
-    assert ": keep-alive\n\n" in chunks
+    assert chunks[1] == ": keep-alive\n\n"
+    assert chunks[2].startswith("event: tool_call")
     assert chunks[-1].startswith("event: done")
 
 
-async def test_failing_background_task_does_not_break_others() -> None:
-    finished = anyio.Event()
+async def test_gives_up_on_a_turn_that_never_finishes() -> None:
+    chunks = await _relay(ScriptedEvents(), give_up_after_s=0)
 
-    async def explode() -> None:
-        raise RuntimeError("boom")
-
-    async def succeed() -> None:
-        finished.set()
-
-    async with anyio.create_task_group() as tg:
-        background = BackgroundTasks(tg)
-        background.spawn(explode, name="explode")
-        background.spawn(succeed, name="succeed")
-        await background.shutdown(grace_s=1)
-
-    assert finished.is_set()
-    assert background.active == 0
+    assert "stream_timeout" in chunks[-2]
+    assert chunks[-1].startswith("event: done")
 
 
-async def test_shutdown_cancels_tasks_after_grace_period() -> None:
-    cancelled = False
+async def test_redis_failure_ends_the_stream_with_an_error() -> None:
+    chunks = await _relay(ScriptedEvents(RedisConnectionError("redis down")))
 
-    async def forever() -> None:
-        nonlocal cancelled
-        try:
-            await anyio.sleep_forever()
-        except anyio.get_cancelled_exc_class():
-            cancelled = True
-            raise
-
-    with anyio.fail_after(5):
-        async with anyio.create_task_group() as tg:
-            background = BackgroundTasks(tg)
-            background.spawn(forever, name="forever")
-            await anyio.lowlevel.checkpoint()
-            await background.shutdown(grace_s=0.05)
-
-    assert cancelled
+    assert "stream_unavailable" in chunks[-2]
+    assert "redis down" not in "".join(chunks)
+    assert chunks[-1].startswith("event: done")

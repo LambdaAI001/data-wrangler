@@ -117,38 +117,41 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
-  # Background jobs (dataset processing). Scale with: docker compose up --scale worker=N
+  # Background jobs: dataset processing and agent answers. The only service that can reach
+  # the sandbox. Scale with: docker compose up --scale worker=N
   worker:
     build: .
     command: ["python", "-m", "app.worker"]
-    env_file: .env
-    environment: *container-urls
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
-      minio: { condition: service_healthy }
-
-  api:
-    build: .
     env_file: .env
     environment:
       <<: *container-urls
       BELLA_EXECUTOR_BACKEND: sandbox
       BELLA_SANDBOX_URL: http://sandbox:8090
       BELLA_SANDBOX_TOKEN: ${BELLA_SANDBOX_TOKEN:-local-sandbox-token}
-    ports: ["8000:8000"]
     networks: [default, sandbox]
+    # Answers can take minutes; let running ones finish on shutdown (see worker grace).
+    stop_grace_period: 5m
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
+
+  api:
+    build: .
+    env_file: .env
+    environment: *container-urls
+    ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       minio: { condition: service_healthy }
       keycloak: { condition: service_healthy }
-      sandbox: { condition: service_healthy }
 
 networks:
   default: {}
   sandbox:
-    internal: true # no route out: the sandbox can reach only the API
+    internal: true # no route out: the sandbox can reach only the workers
 
 volumes:
   sandbox-scratch:

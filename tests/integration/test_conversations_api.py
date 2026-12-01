@@ -10,7 +10,10 @@ from haystack.components.generators.chat.types import ChatGenerator
 from httpx import AsyncClient
 from sqlalchemy import update
 
-from app.db.models import Message, MessageRole
+from app.agent.service import AgentService
+from app.db.models import Job, Message, MessageRole, WorkspaceRole
+from app.services.artifacts import ArtifactService
+from app.services.turns import TurnRunner
 from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
 from tests.integration.conftest import LiveApp
 
@@ -254,3 +257,70 @@ async def test_unknown_conversation_and_datasets_are_not_found(live: LiveApp) ->
         ):
             assert response.status_code == 404
             assert response.json()["error"]["code"] == "not_found"
+
+
+async def test_turn_events_can_be_replayed(live: LiveApp) -> None:
+    generator = _generator(tool_call("run_python", code="print(1)"), answer("Replayable."))
+    async with live.client(generator, FakeExecutor()) as client:
+        conversation_id = await _conversation(client)
+        live_events = await _ask(client, conversation_id, "Question?")
+        message_id = live_events[0][1]["user_message_id"]
+
+        replay = await client.get(
+            f"/api/v1/conversations/{conversation_id}/messages/{message_id}/events"
+        )
+        unknown = await client.get(
+            f"/api/v1/conversations/{conversation_id}/messages/{uuid.uuid4()}/events"
+        )
+
+    assert replay.status_code == 200
+    replayed = parse_sse(replay.text)
+    assert [name for name, _ in replayed] == [name for name, _ in live_events[1:]]
+    assert replayed[-2][1]["content"] == "Replayable."
+    assert unknown.status_code == 404
+
+
+async def test_turn_events_are_private_too(live: LiveApp) -> None:
+    generator = _generator(tool_call("run_python", code="1"), answer("ok"))
+    carol = await live.add_user(WorkspaceRole.MEMBER, "carol@example.com")
+    async with live.client(generator, FakeExecutor()) as owner:
+        conversation_id = await _conversation(owner)
+        message_id = (await _ask(owner, conversation_id, "Q?"))[0][1]["user_message_id"]
+    async with live.client(None, as_user=carol) as client:
+        response = await client.get(
+            f"/api/v1/conversations/{conversation_id}/messages/{message_id}/events"
+        )
+    assert response.status_code == 404
+
+
+async def test_turn_interrupted_by_a_dead_worker_is_reported(live: LiveApp) -> None:
+    async with live.client(None) as client:
+        conversation_id = await _conversation(client)
+    # Simulate a turn whose worker died: the user's message exists, the job was abandoned.
+    async with live.session_factory() as session:
+        message = Message(
+            id=uuid.uuid4(),
+            workspace_id=live.workspace_id,
+            conversation_id=uuid.UUID(conversation_id),
+            position=0,
+            role=MessageRole.USER,
+            content="Will this be answered?",
+        )
+        session.add(message)
+        await session.commit()
+    runner = TurnRunner(
+        live.session_factory,
+        AgentService(live.settings, None, FakeExecutor(), live.storage),
+        ArtifactService(live.session_factory, live.storage),
+        live.events,
+        live.settings,
+    )
+
+    await runner.abandoned(Job(payload={"user_message_id": str(message.id), "request_id": "r1"}))
+
+    async with live.client(None) as client:
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+    assert detail["messages"][1]["error_message"].startswith("The server stopped")
+    events = [item async for item in live.events.read(str(message.id), block_s=1) if item]
+    assert [name for name, _ in events] == ["error", "done"]
+    assert events[0][1]["code"] == "interrupted"

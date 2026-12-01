@@ -31,7 +31,9 @@ from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
 from app.services.artifacts import ArtifactService
+from app.services.connections import IMPORT_JOB
 from app.services.conversations import TURN_JOB
+from app.services.dataset_import import DatasetImporter
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
 from app.services.turns import TurnRunner
 
@@ -57,6 +59,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
             stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
 
         datasets = DatasetProcessor(session_factory, storage, settings)
+        imports = DatasetImporter(session_factory, storage, settings)
         turns = TurnRunner(
             session_factory,
             AgentService(
@@ -76,8 +79,16 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
         )
         yield Worker(
             JobQueue(session_factory),
-            handlers={DATASET_JOB: datasets.handle, TURN_JOB: turns.handle},
-            abandoned_handlers={DATASET_JOB: datasets.abandoned, TURN_JOB: turns.abandoned},
+            handlers={
+                DATASET_JOB: datasets.handle,
+                IMPORT_JOB: imports.handle,
+                TURN_JOB: turns.handle,
+            },
+            abandoned_handlers={
+                DATASET_JOB: datasets.abandoned,
+                IMPORT_JOB: imports.abandoned,
+                TURN_JOB: turns.abandoned,
+            },
             config=WorkerConfig(
                 concurrency=settings.worker_concurrency,
                 poll_interval_s=settings.worker_poll_interval_s,

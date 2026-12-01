@@ -40,7 +40,9 @@ from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
 from app.main import create_app
 from app.services.artifacts import ArtifactService
+from app.services.connections import IMPORT_JOB
 from app.services.conversations import TURN_JOB
+from app.services.dataset_import import DatasetImporter
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
 from app.services.turns import TurnRunner
 from tests.tokens import StaticKeys, make_token
@@ -209,9 +211,10 @@ class LiveApp:
     async def run_jobs(self) -> int:
         """Run queued jobs with a real worker until none are due; returns how many ran."""
         processor = DatasetProcessor(self.session_factory, self.storage, self.settings)
+        importer = DatasetImporter(self.session_factory, self.storage, self.settings)
         worker = Worker(
             JobQueue(self.session_factory),
-            {DATASET_JOB: processor.handle},
+            {DATASET_JOB: processor.handle, IMPORT_JOB: importer.handle},
             WorkerConfig(concurrency=1, retry_base_s=0),
         )
         ran = 0

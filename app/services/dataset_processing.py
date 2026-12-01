@@ -18,6 +18,7 @@ from app.core.config import Settings
 from app.core.metrics import DATASETS
 from app.db.models import Dataset, DatasetStatus, Job
 from app.infra.storage import ObjectStore
+from app.jobs.worker import PermanentJobError
 from app.services.audit import AuditLog
 from app.services.ingestion import (
     IngestionError,
@@ -67,11 +68,14 @@ class DatasetProcessor:
             logger.info("dataset_job_skipped", dataset_id=str(dataset_id))  # deleted or done
             return
         log = logger.bind(dataset_id=str(dataset_id))
+        original_key = dataset.original_storage_key
+        if original_key is None:  # imported datasets are processed by the import job
+            raise PermanentJobError("Dataset has no uploaded file to process.")
 
         async with _temporary_directory() as workdir:
             file_format = format_of(dataset.original_filename)
             original = workdir / f"original.{file_format.value}"
-            await self._storage.download_file(dataset.original_storage_key, original)
+            await self._storage.download_file(original_key, original)
             output = workdir / "out"
             output.mkdir()
             try:
@@ -96,7 +100,7 @@ class DatasetProcessor:
             ids = [dataset_id] + [
                 uuid.uuid5(dataset_id, f"table-{n}") for n in range(1, len(tables))
             ]
-            prefix = dataset.original_storage_key.rsplit("/", 1)[0]
+            prefix = original_key.rsplit("/", 1)[0]
             keys = [f"{prefix}/{table_id}.parquet" for table_id in ids]
             sizes = []
             for table, key in zip(tables, keys, strict=True):

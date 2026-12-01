@@ -55,7 +55,7 @@ async def test_upload_stores_original_and_queues_processing(harness: Harness) ->
     assert dataset.upload_group_id == group_id
     assert dataset.created_by == WORKSPACE.user_id
     assert harness.storage.objects == {dataset.original_storage_key: CSV}
-    assert dataset.original_storage_key.startswith(f"workspaces/{WORKSPACE.id}/")
+    assert (dataset.original_storage_key or "").startswith(f"workspaces/{WORKSPACE.id}/")
     assert harness.jobs.enqueued == [
         (
             DATASET_JOB,

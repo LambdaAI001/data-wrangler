@@ -5,7 +5,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 
-from app.api.deps import DatasetReader, DatasetServiceDep, DatasetWriter, limit_uploads
+from app.api.deps import (
+    ConnectionServiceDep,
+    DatasetReader,
+    DatasetServiceDep,
+    DatasetWriter,
+    limit_uploads,
+)
+from app.schemas.connections import DatasetImport
 from app.schemas.datasets import DatasetDetail, DatasetList, DatasetRead, DatasetUploadResponse
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
@@ -31,6 +38,40 @@ async def upload_dataset(
         upload_group_id=group_id,
         datasets=[DatasetRead.model_validate(dataset) for dataset in datasets],
     )
+
+
+@router.post(
+    "/import",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=DatasetRead,
+    dependencies=[Depends(limit_uploads)],
+)
+async def import_dataset(
+    payload: DatasetImport, workspace: DatasetWriter, connections: ConnectionServiceDep
+) -> DatasetRead:
+    """Import a read-only query's result from a saved connection as a dataset (202).
+    Poll ``GET /datasets/{id}`` until it is ``ready`` or ``failed``."""
+    dataset = await connections.start_import(
+        workspace, payload.connection_id, payload.name, payload.query
+    )
+    return DatasetRead.model_validate(dataset)
+
+
+@router.post(
+    "/{dataset_id}/refresh",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=DatasetRead,
+    dependencies=[Depends(limit_uploads)],
+)
+async def refresh_dataset(
+    dataset_id: uuid.UUID,
+    workspace: DatasetWriter,
+    service: DatasetServiceDep,
+    connections: ConnectionServiceDep,
+) -> DatasetRead:
+    """Re-run an imported dataset's query to take a fresh snapshot (202)."""
+    dataset = await connections.refresh(workspace, await service.get(workspace, dataset_id))
+    return DatasetRead.model_validate(dataset)
 
 
 @router.get("", response_model=DatasetList)

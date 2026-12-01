@@ -113,6 +113,29 @@ services:
       - ./docker/grafana/bella-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/bella.yaml:ro
       - ./docker/grafana/bella-dashboard.json:/otel-lgtm/bella-dashboard.json:ro
 
+  # Sample customer databases for testing connectors. Not started by default:
+  #   docker compose --profile connectors up -d mysql sqlserver
+  mysql:
+    image: mysql:8.4.13
+    profiles: [connectors]
+    environment:
+      MYSQL_ROOT_PASSWORD: bella-test # local testing only
+      MYSQL_DATABASE: customer_test
+    ports: ["3306:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pbella-test"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
+    profiles: [connectors]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Bella-test-1 # local testing only
+    ports: ["1433:1433"]
+
   migrate:
     build: .
     command: ["alembic", "upgrade", "head"]

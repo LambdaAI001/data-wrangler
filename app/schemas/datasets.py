@@ -20,6 +20,8 @@ class DatasetRead(BaseModel):
     sheet_name: str | None
     upload_group_id: uuid.UUID
     status: DatasetStatus
+    connection_id: uuid.UUID | None = None
+    """Set for datasets imported from a database connection."""
     row_count: int | None
     column_count: int | None
     error_message: str | None
@@ -31,6 +33,7 @@ class DatasetDetail(DatasetRead):
     """Includes the profile (column types, null counts, samples, numeric summary)."""
 
     profile: dict[str, Any] | None
+    source_query: str | None = None
 
 
 class DatasetList(BaseModel):

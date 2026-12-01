@@ -196,7 +196,11 @@ class DatasetService:
         )
         await self._transaction.commit()
 
-        if await self._records.count_sharing_original(workspace.id, original_key) == 0:
+        # Excel sheets share one original; it goes with the last of them. Imported
+        # datasets have no original file.
+        if original_key and not await self._records.count_sharing_original(
+            workspace.id, original_key
+        ):
             keys.append(original_key)
         await self._delete_objects(keys)
         logger.info("dataset_deleted", dataset_id=str(dataset_id))

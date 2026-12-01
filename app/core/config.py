@@ -107,6 +107,19 @@ class Settings(BaseSettings):
     worker_cache_max_bytes: int = Field(default=5 * 1024 * 1024 * 1024, gt=0)
     """On shutdown, running jobs (answers can take minutes) get this long to finish."""
 
+    # Database connections (importing query results as datasets)
+    secrets_keys: list[SecretStr] = Field(default_factory=list)
+    """Fernet keys encrypting stored credentials; the first encrypts, all decrypt.
+    Generate one with: python -c "from app.connectors.secrets import generate_key as g; print(g())"
+    """
+    connection_allowed_hosts: list[str] = Field(default_factory=list)
+    """Hostnames connections may reach even if they resolve to private addresses."""
+    connection_allowed_networks: list[str] = Field(default_factory=list)
+    """CIDR networks connections may reach even though they are private (e.g. a VPN)."""
+    connection_connect_timeout_s: int = Field(default=10, ge=1)
+    connection_query_timeout_s: int = Field(default=300, ge=1)
+    connection_max_rows: int = Field(default=10_000_000, ge=1)
+
     # Telemetry (OpenTelemetry over OTLP/HTTP)
     otel_enabled: bool = False
     otel_endpoint: str = "http://localhost:4318"

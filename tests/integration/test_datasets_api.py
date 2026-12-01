@@ -87,6 +87,7 @@ async def test_workbook_sheets_become_datasets_sharing_the_original(live: LiveAp
             first = await session.get(Dataset, uuid.UUID(by_name["book - Assets"]["id"]))
         assert first is not None
         original = first.original_storage_key
+        assert original is not None
 
         await client.delete(f"/api/v1/datasets/{by_name['book - Assets']['id']}")
         assert await live.storage.exists(original)

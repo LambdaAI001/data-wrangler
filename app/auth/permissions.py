@@ -14,6 +14,7 @@ class Permission(enum.StrEnum):
     MEMBERS_MANAGE = "members:manage"
     AUDIT_READ = "audit:read"
     USAGE_READ = "usage:read"
+    CONNECTIONS_MANAGE = "connections:manage"
     WORKSPACE_MANAGE = "workspace:manage"
 
 
@@ -26,6 +27,7 @@ _ADMIN = _MEMBER | {
     Permission.MEMBERS_MANAGE,
     Permission.AUDIT_READ,
     Permission.USAGE_READ,
+    Permission.CONNECTIONS_MANAGE,
 }
 
 ROLE_PERMISSIONS: dict[WorkspaceRole, frozenset[Permission]] = {

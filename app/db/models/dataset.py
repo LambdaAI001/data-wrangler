@@ -34,7 +34,8 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sheet_name: Mapped[str | None] = mapped_column(String(255))
     upload_group_id: Mapped[uuid.UUID] = mapped_column(index=True, nullable=False)
-    original_storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    original_storage_key: Mapped[str | None] = mapped_column(String(1024))
+    """The uploaded file. None for datasets imported from a database connection."""
     parquet_storage_key: Mapped[str | None] = mapped_column(String(1024))
     parquet_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     row_count: Mapped[int | None] = mapped_column(BigInteger)
@@ -46,6 +47,11 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
         default=DatasetStatus.UPLOADED,
     )
     error_message: Mapped[str | None] = mapped_column(Text)
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("data_connections.id", ondelete="SET NULL"), index=True
+    )
+    """For imported datasets: where the data came from (refresh re-runs source_query)."""
+    source_query: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )

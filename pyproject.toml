@@ -23,9 +23,12 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.66b3",
     "opentelemetry-sdk>=1.45.3",
     "pandas>=3.1.2",
+    "psycopg[binary]>=3.3.9",
     "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.3",
     "pyjwt[crypto]>=2.15.1",
+    "pymssql>=2.4.6",
+    "pymysql>=1.2.4",
     "python-multipart>=0.0.34",
     "redis>=8.2.0",
     "sqlalchemy[asyncio]>=2.1.9",
@@ -60,7 +63,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "botocore.*", "pyarrow.*"]
+module = ["aioboto3.*", "botocore.*", "pyarrow.*", "pymysql.*", "pymssql.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

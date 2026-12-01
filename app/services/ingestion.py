@@ -6,7 +6,7 @@ against zip bombs. Every table is then profiled from its Parquet file with DuckD
 
 Everything here is synchronous and CPU-bound; callers run it in a worker thread.
 
-SQL here is built only from identifiers and paths escaped by ``_ident``/``_literal`` and
+SQL here is built only from identifiers and paths escaped by ``_ident``/``sql_literal`` and
 from integers, never from user-supplied SQL (hence the S608 exemption in pyproject).
 
 Values are kept as uploaded: only empty cells become null. Codes such as ``..``, ``C`` or
@@ -199,7 +199,7 @@ def _convert_with_duckdb(
     con: duckdb.DuckDBPyConnection, source: Path, file_format: FileFormat, output_dir: Path
 ) -> Path:
     label = file_format.value.upper()
-    path = _literal(source)
+    path = sql_literal(source)
     try:
         match file_format:
             case FileFormat.CSV:
@@ -219,11 +219,11 @@ def _convert_with_duckdb(
 
     selection = ", ".join(
         f"{_ident(old)} AS {_ident(new)}"
-        for old, new in zip(columns, _unique_names(columns), strict=True)
+        for old, new in zip(columns, unique_names(columns), strict=True)
     )
     output = output_dir / "table_0.parquet"
     con.execute(
-        f"COPY (SELECT {selection} FROM src) TO {_literal(output)} "
+        f"COPY (SELECT {selection} FROM src) TO {sql_literal(output)} "
         "(FORMAT parquet, COMPRESSION zstd)"
     )
     return output
@@ -288,7 +288,7 @@ def _check_workbook_size(source: Path, max_bytes: int, max_entries: int) -> None
 def _normalise(frame: pd.DataFrame) -> pd.DataFrame:
     """Make a frame safe for Parquet: unique string column names, no mixed-type columns."""
     frame = frame.copy()
-    frame.columns = pd.Index(_unique_names(frame.columns))
+    frame.columns = pd.Index(unique_names(frame.columns))
     for column in frame.columns:
         series = frame[column]
         # Parquet needs one type per column; a column mixing numbers and text (often
@@ -300,7 +300,7 @@ def _normalise(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _unique_names(columns: Any) -> list[str]:
+def unique_names(columns: Any) -> list[str]:
     names: list[str] = []
     seen: dict[str, int] = {}
     for position, raw in enumerate(columns):
@@ -316,6 +316,15 @@ def _unique_names(columns: Any) -> list[str]:
 # --- profiling --------------------------------------------------------------------------
 
 
+def profile_file(
+    path: Path, sample_rows: int, limits: IngestionLimits | None = None
+) -> dict[str, Any]:
+    """Profile an existing Parquet file (e.g. a database import)."""
+    limits = limits or IngestionLimits()
+    with _connect(path.parent, limits) as con:
+        return profile_parquet(con, path, sample_rows, limits.exact_statistics_max_rows)
+
+
 def profile_parquet(
     con: duckdb.DuckDBPyConnection, path: Path, sample_rows: int, exact_max_rows: int
 ) -> dict[str, Any]:
@@ -323,7 +332,7 @@ def profile_parquet(
 
     ``dtype`` is the pandas dtype the agent will see after loading the file.
     """
-    con.execute(f"CREATE OR REPLACE VIEW t AS SELECT * FROM read_parquet({_literal(path)})")
+    con.execute(f"CREATE OR REPLACE VIEW t AS SELECT * FROM read_parquet({sql_literal(path)})")
     described = [(row[0], str(row[1])) for row in con.execute("DESCRIBE t").fetchall()]
     pandas_dtypes = pq.read_schema(path).empty_table().to_pandas().dtypes
     (row_count,) = con.execute("SELECT count(*) FROM t").fetchall()[0]
@@ -441,5 +450,5 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _literal(path: Path) -> str:
+def sql_literal(path: Path) -> str:
     return "'" + path.resolve().as_posix().replace("'", "''") + "'"

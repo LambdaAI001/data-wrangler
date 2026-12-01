@@ -22,6 +22,7 @@ from app.jobs.queue import SessionJobs
 from app.repositories.datasets import DatasetRepository
 from app.services.artifacts import ArtifactService
 from app.services.audit import AuditLog
+from app.services.connections import ConnectionService
 from app.services.conversations import ConversationService
 from app.services.datasets import DatasetService
 from app.services.health import HealthCheck, HealthChecker, check_database, check_redis
@@ -203,3 +204,10 @@ def get_turn_events(request: Request) -> TurnEvents:
 
 
 TurnEventsDep = Annotated[TurnEvents, Depends(get_turn_events)]
+
+
+def get_connection_service(session: DbSession, settings: SettingsDep) -> ConnectionService:
+    return ConnectionService(session, settings)
+
+
+ConnectionServiceDep = Annotated[ConnectionService, Depends(get_connection_service)]

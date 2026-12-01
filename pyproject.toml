@@ -46,7 +46,11 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers --strict-config"
+addopts = "-ra --strict-markers --strict-config -m 'not integration and not e2e'"
+markers = [
+    "integration: needs real Postgres and MinIO (docker compose up -d postgres minio)",
+    "e2e: calls the real NVIDIA API; skipped unless BELLA_NVIDIA_API_KEY is set",
+]
 
 [dependency-groups]
 dev = [

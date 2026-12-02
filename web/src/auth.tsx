@@ -87,12 +87,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       isPlatformAdmin: user ? realmRoles(user.access_token).includes(config.platformAdminRole) : false,
       workspaceId,
       selectWorkspace,
-      signIn: () => userManager.signinRedirect(),
+      // Remember the page the visitor asked for, so a deep link survives the sign-in.
+      signIn: () =>
+        userManager.signinRedirect({
+          state: { returnTo: `${window.location.pathname}${window.location.search}` },
+        }),
       signOut: () => userManager.signoutRedirect(),
     }),
     [user, loading, workspaceId, selectWorkspace],
   );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}
+
+/**
+ * Where to go after sign-in: the in-app path saved in the sign-in state, or /chat. Only plain
+ * same-origin paths are accepted (never "//host" or a URL), so the state cannot redirect away.
+ */
+export function returnPathFrom(state: unknown): string {
+  if (typeof state !== "object" || state === null || !("returnTo" in state)) return "/chat";
+  const path = (state as { returnTo: unknown }).returnTo;
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) {
+    return "/chat";
+  }
+  if (path === "/" || path.startsWith("/callback")) return "/chat";
+  return path;
 }
 
 export function useSession(): Session {

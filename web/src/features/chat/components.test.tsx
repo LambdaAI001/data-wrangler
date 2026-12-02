@@ -1,0 +1,171 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router";
+
+import { configureClient } from "@/api/client";
+import { TooltipProvider } from "@/components/ui/tooltip";
+
+import { ArtifactViewer } from "./ArtifactViewer";
+import { Composer } from "./Composer";
+import { AssistantTurn, formatMeta } from "./MessageViews";
+import { PanelContext, type PanelState } from "./panel";
+import type { Step } from "./turn";
+
+function wrap(ui: ReactNode, openPanel: (state: PanelState) => void = () => undefined) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <PanelContext.Provider value={openPanel}>{ui}</PanelContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+}
+
+describe("Composer", () => {
+  const datasets = [
+    { id: "d1", name: "sales.csv" },
+    { id: "d2", name: "claims.xlsx" },
+  ];
+
+  it("sends on Enter, not on Shift+Enter, and clears itself", () => {
+    const onSend = vi.fn();
+    wrap(<Composer onSend={onSend} busy={false} mentionOptions={datasets} />);
+    const box = screen.getByLabelText("Message Bella");
+    fireEvent.change(box, { target: { value: "Top regions?" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("Top regions?");
+    expect(box).toHaveValue("");
+  });
+
+  it("does not send while a turn is running, and offers Stop", () => {
+    const onSend = vi.fn();
+    const onStop = vi.fn();
+    wrap(<Composer onSend={onSend} busy onStop={onStop} mentionOptions={datasets} />);
+    const box = screen.getByLabelText("Message Bella");
+    fireEvent.change(box, { target: { value: "next question" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box).toHaveValue("next question");
+    fireEvent.click(screen.getByRole("button", { name: "Stop watching this answer" }));
+    expect(onStop).toHaveBeenCalled();
+  });
+
+  it("turns an @ mention into a dataset hint", () => {
+    const onSend = vi.fn();
+    wrap(<Composer onSend={onSend} busy={false} mentionOptions={datasets} />);
+    const box = screen.getByLabelText("Message Bella") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "@sal", selectionStart: 4 } });
+    expect(screen.getByRole("listbox", { name: "Datasets" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "sales.csv" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove sales.csv" })).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "monthly trend?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("Using @sales.csv: monthly trend?");
+  });
+});
+
+describe("AssistantTurn", () => {
+  const steps: Step[] = [
+    { kind: "step", callId: "c1", tool: "list_datasets", args: {}, status: "done", durationMs: 20 },
+    { kind: "step", callId: "c2", tool: "run_python", args: { code: "print(1)" }, output: "1", status: "done", durationMs: 1234 },
+  ];
+
+  it("shows the live plan with step states", () => {
+    wrap(
+      <AssistantTurn
+        panelKey="live"
+        conversationId="conv"
+        entries={[...steps, { kind: "step", callId: "c3", tool: "run_python", args: {}, status: "running" }]}
+        artifacts={[]}
+        content=""
+        live
+        placeholder={<span>thinking</span>}
+      />,
+    );
+    expect(screen.getByText("Looked up datasets")).toBeInTheDocument();
+    expect(screen.getByText("Ran code")).toBeInTheDocument();
+    expect(screen.getByText("(1.2 s)")).toBeInTheDocument();
+    expect(screen.getByText("Running code")).toBeInTheDocument();
+    expect(screen.getByLabelText("Running")).toBeInTheDocument();
+    expect(screen.getByText("thinking")).toBeInTheDocument();
+  });
+
+  it("opens the code in the results panel from the verified badge", async () => {
+    const openPanel = vi.fn();
+    wrap(
+      <AssistantTurn
+        panelKey="m1"
+        conversationId="conv"
+        entries={steps}
+        artifacts={[]}
+        content="Revenue grew **12%**."
+        verified
+        meta={{ model: "nim", promptTokens: 1000, completionTokens: 234, costUsd: "0.0012", latencyMs: 4200 }}
+      />,
+      openPanel,
+    );
+    await screen.findByText("12%");
+    expect(screen.getByText("Worked through 2 steps")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Verified by code/ }));
+    expect(openPanel).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "m1", tab: "code", steps }),
+    );
+    expect(screen.getByText("nim · 1,234 tokens · $0.0012 · 4.2 s")).toBeInTheDocument();
+  });
+
+  it("formats partial metadata", () => {
+    expect(formatMeta({ model: null, promptTokens: null, completionTokens: null, costUsd: null, latencyMs: 900 })).toBe("0.9 s");
+  });
+});
+
+describe("ArtifactViewer", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    configureClient({ getToken: async () => "tok", getWorkspaceId: () => "ws" });
+    URL.createObjectURL = vi.fn(() => "blob:chart");
+    URL.revokeObjectURL = vi.fn();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("renders a PNG artifact as an image, fetched with auth", async () => {
+    fetchMock.mockResolvedValue(new Response(new Blob(["png"]), { headers: { "Content-Type": "image/png" } }));
+    const onOpen = vi.fn();
+    wrap(<ArtifactViewer artifactId="a1" onOpen={onOpen} />);
+    const img = await screen.findByRole("img", { name: "Chart produced by the analysis" });
+    expect(img).toHaveAttribute("src", "blob:chart");
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/artifacts\/a1$/);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe("Bearer tok");
+    fireEvent.click(screen.getByRole("button", { name: "Open chart in the results panel" }));
+    expect(onOpen).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Download image" })).toBeInTheDocument();
+  });
+
+  it("refuses a Vega-Lite spec that loads external data", async () => {
+    const spec = { mark: "bar", data: { url: "https://evil.example/data.csv" } };
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(spec), { headers: { "Content-Type": "application/vnd.vegalite.v5+json" } }),
+    );
+    wrap(<ArtifactViewer artifactId="a2" />);
+    expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveTextContent("blocked");
+    expect(screen.getByRole("button", { name: "Download SVG" })).toBeInTheDocument();
+  });
+
+  it("shows a placeholder when the artifact cannot be loaded", async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: { message: "gone" } }, { status: 404 }));
+    wrap(<ArtifactViewer artifactId="a3" />);
+    await waitFor(() => expect(screen.getByText("Chart unavailable.")).toBeInTheDocument());
+  });
+});
+

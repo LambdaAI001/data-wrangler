@@ -1,7 +1,10 @@
+import { RotateCcwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { userManager } from "../auth";
+import { returnPathFrom, userManager } from "../auth";
+import { Button } from "@/components/ui/button";
+import { FullScreenStatus } from "@/features/shell/FullScreenStatus";
 
 /** Keycloak redirects here after sign-in; finish the code exchange and go to the app. */
 export function CallbackPage() {
@@ -14,9 +17,19 @@ export function CallbackPage() {
     handled.current = true;
     userManager
       .signinRedirectCallback()
-      .then(() => navigate("/chat", { replace: true }))
+      .then((user) => navigate(returnPathFrom(user.state), { replace: true }))
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Sign-in failed."));
   }, [navigate]);
 
-  return <div className="mx-auto my-[15vh] max-w-md space-y-3 text-center">{error ? `Sign-in failed: ${error}` : "Signing in…"}</div>;
+  if (error) {
+    return (
+      <FullScreenStatus title="Sign-in didn't finish" description={error} busy={false}>
+        <Button onClick={() => void navigate("/", { replace: true })}>
+          <RotateCcwIcon data-icon="inline-start" />
+          Back to sign in
+        </Button>
+      </FullScreenStatus>
+    );
+  }
+  return <FullScreenStatus title="Signing you in…" description="Setting up your workspace." />;
 }

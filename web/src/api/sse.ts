@@ -1,6 +1,9 @@
 /**
  * Server-Sent Events over fetch. The browser's EventSource cannot send an Authorization
  * header or a POST body, so the turn stream is read from fetch's body instead.
+ *
+ * Events on a turn stream (see the API docs for payloads): message_start, tool_call,
+ * tool_result, artifact, answer_delta, answer_reset, answer, error, done.
  */
 
 export interface StreamEvent {
@@ -25,6 +28,14 @@ export class SseParser {
     }
     return events;
   }
+
+  /** Parse whatever is left once the stream has ended (a final event without a blank line). */
+  flush(): StreamEvent[] {
+    const rest = this.buffer;
+    this.buffer = "";
+    const parsed = rest.trim() ? parseBlock(rest) : null;
+    return parsed ? [parsed] : [];
+  }
 }
 
 function parseBlock(block: string): StreamEvent | null {
@@ -37,29 +48,47 @@ function parseBlock(block: string): StreamEvent | null {
   }
   if (data.length === 0) return null;
   try {
-    return { event, data: JSON.parse(data.join("\n")) as Record<string, unknown> };
+    const parsed: unknown = JSON.parse(data.join("\n"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    return { event, data: parsed as Record<string, unknown> };
   } catch {
     return null;
   }
 }
 
-/** Read every event from a streaming response, calling ``onEvent`` as each arrives. */
+/**
+ * Read every event from a streaming response, calling ``onEvent`` as each arrives.
+ *
+ * Aborting ``signal`` stops reading and resolves normally (the server keeps working on the
+ * turn; callers refetch the conversation). Other read errors reject.
+ */
 export async function readEvents(
   response: Response,
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (!response.body) return;
+  if (!response.body || signal?.aborted) return;
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseParser();
+  const onAbort = () => {
+    reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort);
   try {
-    while (!signal?.aborted) {
+    for (;;) {
       const { value, done } = await reader.read();
+      if (signal?.aborted) return;
       if (done) break;
       for (const event of parser.push(decoder.decode(value, { stream: true }))) onEvent(event);
     }
+    for (const event of parser.push(decoder.decode())) onEvent(event);
+    for (const event of parser.flush()) onEvent(event);
+  } catch (error) {
+    if (signal?.aborted) return;
+    throw error;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }

@@ -1,166 +1,160 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ChevronRightIcon } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 
 import { api } from "../api/client";
-import type { Connection, Dataset, Page } from "../api/types";
+import type { Dataset, Page as ApiPage } from "../api/types";
 import { ErrorNotice } from "../components/ErrorNotice";
-import { statusClass, ui } from "../ui";
 import { atLeast, useWorkspace } from "../hooks";
+import { Skeleton } from "@/components/ui/skeleton";
+import { fileKind, formatBytes, formatCount, relativeTime } from "@/features/datasets/format";
+import { ImportDialog } from "@/features/datasets/ImportDialog";
+import { StatusPill } from "@/features/datasets/StatusPill";
+import { UploadZone } from "@/features/datasets/UploadZone";
+import { EmptyState, Page, PageHeader } from "@/features/shell/page";
+import { Pager } from "@/features/shell/Pager";
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(1)} ${units[unit]}`;
-}
+export { formatBytes };
+
+const PAGE_SIZE = 24;
 
 export function DatasetsPage() {
   const { workspace, role } = useWorkspace();
   const canWrite = atLeast(role, "member");
+  const [offset, setOffset] = useState(0);
   const datasets = useQuery({
-    queryKey: ["datasets", workspace?.id],
-    queryFn: () => api<Page<Dataset>>("/api/v1/datasets?limit=200"),
-    // Uploads finish in the background: poll while anything is still processing.
+    queryKey: ["datasets", workspace?.id, "list", offset],
+    queryFn: () => api<ApiPage<Dataset>>(`/api/v1/datasets?limit=${PAGE_SIZE}&offset=${offset}`),
+    enabled: !!workspace,
+    placeholderData: keepPreviousData,
+    // Uploads finish in the background: poll while anything is still being processed.
     refetchInterval: (query) =>
-      query.state.data?.items.some((d) => d.status === "processing") ? 2000 : false,
+      query.state.data?.items.some((d) => d.status === "processing" || d.status === "uploaded")
+        ? 2000
+        : false,
   });
+  const items = datasets.data?.items ?? [];
 
   return (
-    <div className={ui.page}>
-      <h2 className={ui.h2}>Datasets</h2>
-      {canWrite && (
-        <div className="flex flex-wrap items-stretch gap-3">
-          <Upload />
-          <ImportFromConnection />
-        </div>
+    <Page>
+      <PageHeader
+        title="Datasets"
+        description="Files and query results Bella can analyse. Bella profiles each one so it knows the columns before it writes code."
+        actions={canWrite && workspace ? <ImportDialog workspaceId={workspace.id} /> : undefined}
+      />
+      {canWrite && workspace && (
+        <section aria-label="Upload" className="mb-6">
+          <UploadZone workspaceId={workspace.id} />
+        </section>
       )}
       <ErrorNotice error={datasets.error} />
-      <table className={ui.table}>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Status</th>
-            <th>Rows</th>
-            <th>Columns</th>
-            <th>Source</th>
-            <th>Size</th>
-          </tr>
-        </thead>
-        <tbody>
-          {datasets.data?.items.map((d) => (
-            <tr key={d.id}>
-              <td>
-                <Link className={ui.anchor} to={`/datasets/${d.id}`}>{d.name}</Link>
-              </td>
-              <td>
-                <span className={statusClass(d.status)}>{d.status}</span>
-                {d.error_message && <div className={`${ui.muted} text-sm`}>{d.error_message}</div>}
-              </td>
-              <td>{d.row_count?.toLocaleString() ?? "–"}</td>
-              <td>{d.column_count ?? "–"}</td>
-              <td>{d.connection_id ? "database" : d.original_filename}</td>
-              <td>{d.connection_id ? "–" : formatBytes(d.size_bytes)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {datasets.data?.items.length === 0 && <p className={ui.muted}>No datasets yet.</p>}
-    </div>
+
+      {datasets.isPending ? (
+        <DatasetSkeletons />
+      ) : items.length === 0 && offset === 0 ? (
+        <EmptyState
+          title="No datasets yet"
+          description={
+            canWrite
+              ? "Upload a spreadsheet or import a query result, then ask Bella about it in Chat."
+              : "Nobody has added data to this workspace yet. Ask a member to upload some."
+          }
+        />
+      ) : (
+        <>
+          <ul
+            className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+            aria-busy={datasets.isFetching && datasets.isPlaceholderData}
+          >
+            {items.map((d) => (
+              <li key={d.id}>
+                <DatasetCard dataset={d} />
+              </li>
+            ))}
+          </ul>
+          <Pager
+            label="Datasets"
+            offset={offset}
+            limit={PAGE_SIZE}
+            count={items.length}
+            total={datasets.data?.total ?? 0}
+            onChange={setOffset}
+          />
+        </>
+      )}
+    </Page>
   );
 }
 
-function Upload() {
-  const queryClient = useQueryClient();
-  const input = useRef<HTMLInputElement>(null);
-  const upload = useMutation({
-    mutationFn: (file: File) => {
-      const form = new FormData();
-      form.append("file", file);
-      return api("/api/v1/datasets", { method: "POST", body: form });
-    },
-    onSuccess: () => {
-      if (input.current) input.current.value = "";
-      void queryClient.invalidateQueries({ queryKey: ["datasets"] });
-    },
-  });
+function DatasetCard({ dataset: d }: { dataset: Dataset }) {
+  const kind = fileKind(d);
   return (
-    <div className={ui.panel}>
-      <strong>Upload a file</strong>
-      <p className={`${ui.muted} text-sm`}>CSV, Excel (.xlsx), JSON or Parquet, up to 1 GB.</p>
-      <input className={ui.input}
-        ref={input}
-        type="file"
-        accept=".csv,.xlsx,.json,.parquet"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) upload.mutate(file);
-        }}
-        disabled={upload.isPending}
-      />
-      {upload.isPending && <p className={ui.muted}>Uploading…</p>}
-      <ErrorNotice error={upload.error} />
-    </div>
-  );
-}
-
-function ImportFromConnection() {
-  const { workspace } = useWorkspace();
-  const queryClient = useQueryClient();
-  const connections = useQuery({
-    queryKey: ["connections", workspace?.id],
-    queryFn: () => api<Connection[]>("/api/v1/connections"),
-  });
-  const [connectionId, setConnectionId] = useState("");
-  const [name, setName] = useState("");
-  const [query, setQuery] = useState("SELECT * FROM ");
-  const start = useMutation({
-    mutationFn: () =>
-      api("/api/v1/datasets/import", {
-        method: "POST",
-        body: JSON.stringify({ connection_id: connectionId, name, query }),
-      }),
-    onSuccess: () => {
-      setName("");
-      void queryClient.invalidateQueries({ queryKey: ["datasets"] });
-    },
-  });
-  if (!connections.data?.length) return null;
-
-  function submit(e: FormEvent) {
-    e.preventDefault();
-    start.mutate();
-  }
-  return (
-    <form className={`${ui.panel} flex-1`} onSubmit={submit}>
-      <strong>Import from a database</strong>
-      <div className={ui.row}>
-        <select className={ui.input} value={connectionId} onChange={(e) => setConnectionId(e.target.value)} required>
-          <option value="">Connection…</option>
-          {connections.data.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name} ({c.kind})
-            </option>
-          ))}
-        </select>
-        <input className={ui.input} placeholder="Dataset name" value={name} onChange={(e) => setName(e.target.value)} required />
+    <Link
+      to={`/datasets/${d.id}`}
+      className="group flex h-full flex-col gap-3 rounded-xl border bg-card p-4 transition-[border-color,box-shadow] outline-none hover:border-primary/30 hover:shadow-sm focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <div className="flex items-start gap-3">
+        <span className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${kind.tone}`} aria-hidden="true">
+          <kind.icon className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium group-hover:text-primary">{d.name}</p>
+          <p className="truncate text-xs text-muted-foreground">
+            {d.connection_id ? "Database import" : d.original_filename}
+            {d.sheet_name ? ` · ${d.sheet_name}` : ""}
+          </p>
+        </div>
+        <StatusPill status={d.status} />
       </div>
-      <textarea
-        className={`${ui.input} w-full font-mono text-sm`}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        rows={3}
-        aria-label="SQL query"
-      />
-      <button className={ui.button} type="submit" disabled={start.isPending}>
-        Import
-      </button>
-      <ErrorNotice error={start.error} />
-    </form>
+      {d.status === "failed" && d.error_message ? (
+        <p className="line-clamp-2 text-xs text-destructive">{d.error_message}</p>
+      ) : (
+        <dl className="grid grid-cols-3 gap-2 text-xs">
+          <Stat label="Rows" value={formatCount(d.row_count)} />
+          <Stat label="Columns" value={formatCount(d.column_count)} />
+          <Stat label={d.connection_id ? "Source" : "Size"} value={d.connection_id ? kind.label : formatBytes(d.size_bytes)} />
+        </dl>
+      )}
+      <div className="mt-auto flex items-center justify-between text-xs text-muted-foreground">
+        <span>
+          {kind.label} · updated <time dateTime={d.updated_at}>{relativeTime(d.updated_at)}</time>
+        </span>
+        <ChevronRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+      </div>
+    </Link>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 rounded-md bg-muted/60 px-2 py-1.5">
+      <dt className="text-[0.65rem] tracking-wide text-muted-foreground uppercase">{label}</dt>
+      <dd className="truncate font-medium tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+function DatasetSkeletons() {
+  return (
+    <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label="Loading datasets">
+      {Array.from({ length: 6 }, (_, i) => (
+        <li key={i} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+          <div className="flex items-center gap-3">
+            <Skeleton className="size-10 rounded-lg" />
+            <div className="flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-3 w-1/2" />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <Skeleton className="h-10" />
+            <Skeleton className="h-10" />
+            <Skeleton className="h-10" />
+          </div>
+          <Skeleton className="h-3 w-1/3" />
+        </li>
+      ))}
+    </ul>
   );
 }

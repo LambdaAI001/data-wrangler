@@ -1,0 +1,56 @@
+import type { ConversationSummary } from "@/api/types";
+
+export interface ConversationGroup {
+  label: "Today" | "Yesterday" | "Previous 7 days" | "Older";
+  items: ConversationSummary[];
+}
+
+const DAY_MS = 86_400_000;
+
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/** The API titles a conversation with the first 80 characters of its first question. */
+export const TITLE_MAX_CHARS = 80;
+
+export function conversationTitle(c: Pick<ConversationSummary, "title">): string {
+  const title = c.title?.trim();
+  if (!title) return "Untitled conversation";
+  // A title at the limit was cut mid-question: say so rather than end on half a word.
+  return (c.title ?? "").length >= TITLE_MAX_CHARS ? `${title.replace(/\s+\S*$/, "")}…` : title;
+}
+
+/**
+ * Group conversations by last activity in the viewer's local time, filtering by a
+ * case-insensitive title search. Groups keep the input order and empty groups are dropped.
+ */
+export function groupConversations(
+  items: readonly ConversationSummary[],
+  now: Date,
+  query = "",
+): ConversationGroup[] {
+  const today = startOfDay(now);
+  const needle = query.trim().toLowerCase();
+  const groups: ConversationGroup[] = [
+    { label: "Today", items: [] },
+    { label: "Yesterday", items: [] },
+    { label: "Previous 7 days", items: [] },
+    { label: "Older", items: [] },
+  ];
+  for (const item of items) {
+    if (needle && !conversationTitle(item).toLowerCase().includes(needle)) continue;
+    const time = new Date(item.last_activity_at).getTime();
+    const index = Number.isNaN(time)
+      ? 3
+      : time >= today
+        ? 0
+        : time >= today - DAY_MS
+          ? 1
+          : time >= today - 7 * DAY_MS
+            ? 2
+            : 3;
+    groups[index]?.items.push(item);
+  }
+  return groups.filter((g) => g.items.length > 0);
+}

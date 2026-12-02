@@ -139,7 +139,7 @@ class Settings(BaseSettings):
     # LLM provider: NVIDIA NIM (OpenAI-compatible API)
     nvidia_api_key: SecretStr | None = None
     llm_base_url: str = "https://integrate.api.nvidia.com/v1"
-    llm_model: str = "mistralai/mistral-large-4-1t-a52b"
+    llm_model: str = "poolside/laguna-xs-2.1"
     llm_fallback_model: str | None = "minimaxai/minimax-m3.1-flash"
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
     llm_max_tokens: int = Field(default=4096, ge=1)

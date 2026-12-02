@@ -106,7 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=[REQUEST_ID_HEADER],
+            # Content-Disposition: lets the web app name downloaded exports.
+            expose_headers=[REQUEST_ID_HEADER, "Content-Disposition"],
         )
     # Added last so it wraps everything above and tags every response.
     app.add_middleware(RequestContextMiddleware)

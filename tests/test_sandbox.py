@@ -157,3 +157,58 @@ async def test_client_does_not_trust_sandbox_artifacts() -> None:
         result = await executor.execute("x", {}, timeout_s=5)
 
     assert [(a.filename, a.content_type) for a in result.artifacts] == [("passwd.png", "image/png")]
+
+
+async def test_interactive_charts_travel_end_to_end(executor: SandboxExecutor) -> None:
+    code = (
+        "df = pd.DataFrame({'year': [2020, 2021], 'sales': [5, 8]})\n"
+        "show_chart(alt.Chart(df).mark_line().encode(x='year:O', y='sales:Q'))"
+    )
+
+    result = await executor.execute(code, {}, timeout_s=60)
+
+    assert result.ok, result.error
+    [chart] = result.artifacts
+    assert chart.filename == "chart_1.vl.json"
+    assert chart.content_type.startswith("application/vnd.vegalite.v")
+    assert chart.content_type.endswith("+json")
+    assert json.loads(chart.data)["mark"]["type"] == "line"
+
+
+async def test_client_rejects_unsafe_or_malformed_vegalite() -> None:
+    def encode(value: object) -> str:
+        raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+        return base64.b64encode(raw).decode()
+
+    vegalite = "application/vnd.vegalite.v6+json"
+    good = {"mark": "bar", "data": {"values": [{"a": 1}]}}
+    report = {
+        "stdout": "",
+        "error": None,
+        "artifacts": [
+            {"filename": "../ok.vl.json", "content_type": vegalite, "data_b64": encode(good)},
+            {
+                "filename": "url.vl.json",
+                "content_type": vegalite,
+                "data_b64": encode({"mark": "bar", "data": {"url": "http://internal/x"}}),
+            },
+            {"filename": "list.vl.json", "content_type": vegalite, "data_b64": encode([1])},
+            {"filename": "bad.vl.json", "content_type": vegalite, "data_b64": encode(b"{nope")},
+            {
+                "filename": "type.vl.json",
+                "content_type": "application/vnd.vegalite.v6+json; x=y",
+                "data_b64": encode(good),
+            },
+            {"filename": "x.json", "content_type": "application/json", "data_b64": encode(good)},
+        ],
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=report))
+    ) as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=10, max_artifact_bytes=1000
+        )
+        result = await executor.execute("x", {}, timeout_s=5)
+
+    assert [(a.filename, a.content_type) for a in result.artifacts] == [("ok.vl.json", vegalite)]

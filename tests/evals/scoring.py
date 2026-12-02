@@ -2,6 +2,7 @@
 
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tests.evals.cases import EvalCase, Expect
@@ -52,7 +53,14 @@ def mentions(text: str, expect: Expect) -> bool:
     return False
 
 
-def score(case: EvalCase, answer: str, *, verified: bool, charts: int) -> Score:
+def score(
+    case: EvalCase,
+    answer: str,
+    *,
+    verified: bool,
+    charts: int,
+    chart_types: Sequence[str] = (),
+) -> Score:
     problems = []
     if not verified:
         problems.append("no successful run_python call (unverified answer)")
@@ -67,4 +75,8 @@ def score(case: EvalCase, answer: str, *, verified: bool, charts: int) -> Score:
             problems.append(f"mentions forbidden /{pattern}/")
     if case.expect_chart and charts == 0:
         problems.append("no chart produced")
+    if case.expect_interactive_chart and not any(
+        t.startswith("application/vnd.vegalite") for t in chart_types
+    ):
+        problems.append("no interactive (Vega-Lite) chart produced")
     return Score(passed=not problems, problems=tuple(problems))

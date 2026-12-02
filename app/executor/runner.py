@@ -129,6 +129,121 @@ def _sql_function(datasets: dict[str, str], memory_bytes: int) -> Any:
     return sql
 
 
+def contains_url_key(node: Any) -> bool:
+    """Whether any object anywhere in a JSON value has a ``url`` key (external data or
+    images, which a chart must never load)."""
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if "url" in item:
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def count_rows(spec: dict[str, Any]) -> int:
+    """Rows of data inlined in a Vega-Lite spec: named datasets plus inline ``values``."""
+    rows = 0
+    datasets = spec.get("datasets")
+    if isinstance(datasets, dict):
+        rows += sum(len(v) for v in datasets.values() if isinstance(v, list))
+    stack: list[Any] = [spec]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            data = item.get("data")
+            if isinstance(data, dict) and isinstance(data.get("values"), list):
+                rows += len(data["values"])
+            stack.extend(v for k, v in item.items() if k != "datasets")
+        elif isinstance(item, list):
+            stack.extend(item)
+    return rows
+
+
+class LazyModule:
+    """Imports a module on first attribute access, so runs that never chart do not pay
+    for importing Altair."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, attribute: str) -> Any:
+        import importlib
+
+        return getattr(importlib.import_module(self._name), attribute)
+
+    def __repr__(self) -> str:
+        return f"<module '{self._name}' (imported on first use)>"
+
+
+class ChartRecorder:
+    """``show_chart(chart)``: saves an Altair chart as a self-contained Vega-Lite spec.
+
+    Shares the artifact budget (count and size) with matplotlib figures, which are saved
+    after the code finishes and take whatever slots are left.
+    """
+
+    def __init__(
+        self, artifacts_dir: Path, max_artifacts: int, max_bytes: int, max_rows: int
+    ) -> None:
+        self._dir = artifacts_dir
+        self._max_artifacts = max_artifacts
+        self._max_bytes = max_bytes
+        self._max_rows = max_rows
+        self.saved: list[tuple[str, str]] = []
+        """(filename, content type) of each chart saved, in order."""
+
+    def show_chart(self, chart: Any) -> None:
+        """Show an Altair chart to the user as an interactive chart."""
+        to_dict = getattr(chart, "to_dict", None)
+        if not callable(to_dict) or not type(chart).__module__.startswith("altair"):
+            raise TypeError("show_chart() takes an Altair chart, e.g. alt.Chart(df).mark_bar()")
+        if len(self.saved) >= self._max_artifacts:
+            raise RuntimeError(
+                f"At most {self._max_artifacts} charts can be shown per run. "
+                "Combine charts or show the most important ones."
+            )
+        import altair as alt
+
+        too_many = (
+            f"The chart has more than {self._max_rows} rows of data. Aggregate, bin or "
+            "filter the data first (e.g. groupby().sum() or sql() with GROUP BY), "
+            "then chart the smaller result."
+        )
+        try:
+            with alt.data_transformers.enable("default", max_rows=self._max_rows):
+                spec = to_dict()
+        except alt.MaxRowsError:
+            raise ValueError(too_many) from None
+        if not isinstance(spec, dict):
+            raise TypeError("show_chart() takes an Altair chart.")
+        if contains_url_key(spec):
+            raise ValueError(
+                "Charts cannot load external data or images (a 'url' was found). "
+                "Pass a DataFrame to alt.Chart(...) instead."
+            )
+        if count_rows(spec) > self._max_rows:
+            raise ValueError(too_many)
+        try:
+            body = json.dumps(spec, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        except ValueError:
+            raise ValueError(
+                "The chart data contains NaN or infinite values. Drop or fill them first."
+            ) from None
+        if len(body) > self._max_bytes:
+            raise ValueError(
+                f"The chart is too large ({len(body):,} bytes; the limit is "
+                f"{self._max_bytes:,}). Aggregate or filter the data first."
+            )
+        major = alt.SCHEMA_VERSION.lstrip("v").split(".")[0]
+        filename = f"chart_{len(self.saved) + 1}.vl.json"
+        (self._dir / filename).write_bytes(body)
+        self.saved.append((filename, f"application/vnd.vegalite.v{major}+json"))
+
+
 def main(request_path: str) -> None:
     request = json.loads(Path(request_path).read_text(encoding="utf-8"))
     limit_resources(request["memory_bytes"], request["cpu_seconds"])
@@ -146,7 +261,22 @@ def main(request_path: str) -> None:
 
     output = CappedWriter(request["max_output_chars"])
     error: str | None = None
-    namespace: dict[str, Any] = {"__name__": "__main__", "pd": pd, "np": np, "plt": plt}
+    artifacts_dir = Path(request["artifacts_dir"])
+    max_artifacts: int = request["max_artifacts"]
+    charts = ChartRecorder(
+        artifacts_dir,
+        max_artifacts=max_artifacts,
+        max_bytes=request.get("max_artifact_bytes", 5 * 1024 * 1024),
+        max_rows=request.get("max_chart_rows", 5_000),
+    )
+    namespace: dict[str, Any] = {
+        "__name__": "__main__",
+        "pd": pd,
+        "np": np,
+        "plt": plt,
+        "alt": LazyModule("altair"),
+        "show_chart": charts.show_chart,
+    }
     eager_limit = request.get("eager_load_max_bytes", 0)
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
         try:
@@ -159,13 +289,13 @@ def main(request_path: str) -> None:
         except BaseException as exc:  # noqa: BLE001  (everything, even SystemExit, is reported)
             error = format_error(exc)
 
-    artifacts_dir = Path(request["artifacts_dir"])
-    saved = []
-    for index, number in enumerate(plt.get_fignums()[: request["max_artifacts"]], start=1):
+    saved = [{"filename": name, "content_type": kind} for name, kind in charts.saved]
+    room = max(max_artifacts - len(saved), 0)
+    for index, number in enumerate(plt.get_fignums()[:room], start=len(saved) + 1):
         filename = f"chart_{index}.png"
         try:
             plt.figure(number).savefig(artifacts_dir / filename, dpi=110, bbox_inches="tight")
-            saved.append(filename)
+            saved.append({"filename": filename, "content_type": "image/png"})
         except Exception as exc:  # noqa: BLE001
             error = error or f"Could not save chart {index}: {exc}"
     plt.close("all")

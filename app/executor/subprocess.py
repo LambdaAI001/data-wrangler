@@ -24,6 +24,7 @@ import anyio
 import structlog
 
 from app.core.config import Settings
+from app.executor.artifacts import is_acceptable
 from app.executor.base import ArtifactFile, ExecutionResult
 
 logger = structlog.get_logger(__name__)
@@ -41,6 +42,8 @@ class ExecutorLimits:
     max_artifact_bytes: int
     eager_load_max_bytes: int = 200 * 1024 * 1024
     """Parquet files up to this size are preloaded as DataFrames; larger ones are SQL-only."""
+    max_chart_rows: int = 5_000
+    """Rows of data an interactive (Vega-Lite) chart may embed; the code must aggregate."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "ExecutorLimits":
@@ -142,6 +145,8 @@ class SubprocessExecutor:
                     "cpu_seconds": max(int(timeout_s) + 1, 1),
                     "max_output_chars": self._limits.max_output_chars,
                     "max_artifacts": self._limits.max_artifacts,
+                    "max_artifact_bytes": self._limits.max_artifact_bytes,
+                    "max_chart_rows": self._limits.max_chart_rows,
                     "eager_load_max_bytes": self._limits.eager_load_max_bytes,
                 }
             ),
@@ -210,14 +215,27 @@ class SubprocessExecutor:
         except subprocess.TimeoutExpired:
             logger.error("executor_purge_timed_out")
 
-    def _collect_artifacts(self, directory: Path, names: list[str]) -> list[ArtifactFile]:
+    def _collect_artifacts(
+        self, directory: Path, items: list[dict[str, str]]
+    ) -> list[ArtifactFile]:
         artifacts = []
-        for name in names[: self._limits.max_artifacts]:
-            path = directory / Path(name).name
-            if not path.is_file() or path.stat().st_size > self._limits.max_artifact_bytes:
+        for item in items[: self._limits.max_artifacts]:
+            name = Path(str(item.get("filename", ""))).name
+            content_type = str(item.get("content_type", ""))
+            path = directory / name
+            if (
+                not name
+                or not path.is_file()
+                or path.stat().st_size > self._limits.max_artifact_bytes
+            ):
                 logger.warning("executor_artifact_skipped", filename=name)
                 continue
-            artifacts.append(ArtifactFile(name, "image/png", path.read_bytes()))
+            # The code could have rewritten the file after the runner checked it.
+            data = path.read_bytes()
+            if not is_acceptable(content_type, data):
+                logger.warning("executor_artifact_rejected", filename=name)
+                continue
+            artifacts.append(ArtifactFile(name, content_type, data))
         return artifacts
 
     @staticmethod
@@ -226,11 +244,14 @@ class SubprocessExecutor:
         env.update(
             {
                 "HOME": str(workdir),
+                "USERPROFILE": str(workdir),  # Path.home() on Windows
                 "TMPDIR": str(workdir),
                 "TEMP": str(workdir),
                 "TMP": str(workdir),
                 "MPLBACKEND": "Agg",
                 "MPLCONFIGDIR": str(workdir / ".matplotlib"),
+                # Altair resolves a cache directory on import; keep it in the scratch dir.
+                "XDG_CACHE_HOME": str(workdir / ".cache"),
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONIOENCODING": "utf-8",
                 # One thread each and the system allocator keep the address space small

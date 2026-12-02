@@ -124,7 +124,13 @@ async def run_case(case: EvalCase, base: Settings, workdir: Path) -> CaseResult:
         return CaseResult(
             case.id, False, [f"LLM unavailable: {exc.message}"], 0, 0, 0, None, None, ""
         )
-    result = score(case, outcome.answer, verified=outcome.verified, charts=len(charts))
+    result = score(
+        case,
+        outcome.answer,
+        verified=outcome.verified,
+        charts=len(charts),
+        chart_types=[c.content_type for c in charts],
+    )
     cost = estimate_cost(settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens)
     return CaseResult(
         id=case.id,

@@ -49,6 +49,8 @@ class SandboxSettings(BaseSettings):
     max_output_chars: int = Field(default=20_000, ge=1_000)
     max_artifacts: int = Field(default=5, ge=0)
     max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    max_chart_rows: int = Field(default=5_000, ge=1)
+    """Rows of data an interactive (Vega-Lite) chart may embed."""
     max_request_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
     log_level: str = "INFO"
     log_json: bool = True
@@ -77,6 +79,7 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
             max_output_chars=settings.max_output_chars,
             max_artifacts=settings.max_artifacts,
             max_artifact_bytes=settings.max_artifact_bytes,
+            max_chart_rows=settings.max_chart_rows,
         ),
         run_as=run_as,
     )

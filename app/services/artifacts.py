@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.errors import NotFoundError
 from app.db.models import Artifact
 from app.executor import ArtifactFile
+from app.executor.artifacts import is_vegalite
 from app.infra.storage import ObjectStore
 from app.repositories.artifacts import ArtifactRepository
 from app.services.conversations import can_see_conversation
@@ -35,7 +36,11 @@ class ArtifactService:
         self, workspace_id: uuid.UUID, conversation_id: uuid.UUID, file: ArtifactFile
     ) -> Artifact:
         artifact_id = uuid.uuid4()
-        extension = mimetypes.guess_extension(file.content_type) or ""
+        extension = (
+            ".vl.json"
+            if is_vegalite(file.content_type)
+            else mimetypes.guess_extension(file.content_type) or ""
+        )
         prefix = f"workspaces/{workspace_id}/conversations/{conversation_id}/artifacts"
         key = f"{prefix}/{artifact_id}{extension}"
         await self._storage.upload_bytes(key, file.data, file.content_type)

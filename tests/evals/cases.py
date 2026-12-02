@@ -30,6 +30,8 @@ class EvalCase:
     """Regexes (case-insensitive) that must all appear in the answer."""
     must_not_include: tuple[str, ...] = ()
     expect_chart: bool = False
+    expect_interactive_chart: bool = False
+    """At least one chart must be an interactive Vega-Lite chart (from show_chart)."""
     settings: dict[str, object] = field(default_factory=dict)
     """Overrides for this case, e.g. a lower eager-load threshold."""
 
@@ -104,6 +106,17 @@ CASES: tuple[EvalCase, ...] = (
         question="Plot North region sales by year as a line chart.",
         datasets=("regional_sales.csv",),
         expect_chart=True,
+    ),
+    EvalCase(
+        id="interactive-bar-chart",
+        question="Chart total 2023 sales by region so I can compare them.",
+        datasets=("regional_sales.csv",),
+        # North 1429, South 1299, West 1609; East 2023 is suppressed (".."). The chart
+        # must be an interactive one, and the answer should still quote the top figure.
+        expect=(Expect(1_609),),
+        must_include=(r"west",),
+        expect_chart=True,
+        expect_interactive_chart=True,
     ),
     EvalCase(
         id="question-beyond-the-data",

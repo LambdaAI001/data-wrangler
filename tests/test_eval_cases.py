@@ -30,6 +30,9 @@ def test_golden_answers_match_the_data() -> None:
     assert (
         real[real.year == 2023].v.sum() == _case("totals-row-and-suppressed-value").expect[0].value
     )
+    by_region_2023 = real[real.year == 2023].set_index("region").v
+    assert by_region_2023.idxmax() == "West"
+    assert by_region_2023.max() == _case("interactive-bar-chart").expect[0].value
     wide = real.pivot(index="region", columns="year", values="v")
     growth = (wide[2023] / wide[2020] - 1) * 100
     assert growth.idxmax() == "South"
@@ -116,3 +119,16 @@ def test_score_reports_every_problem() -> None:
     assert good.passed
     assert not bad.passed
     assert len(bad.problems) == 3  # unverified, wrong number, invented currency
+
+
+def test_interactive_chart_case_needs_a_vegalite_chart() -> None:
+    case = _case("interactive-bar-chart")
+    answer = "West had the highest 2023 sales: 1,609."
+
+    png_only = score(case, answer, verified=True, charts=1, chart_types=["image/png"])
+    interactive = score(
+        case, answer, verified=True, charts=1, chart_types=["application/vnd.vegalite.v6+json"]
+    )
+
+    assert png_only.problems == ("no interactive (Vega-Lite) chart produced",)
+    assert interactive.passed

@@ -11,12 +11,12 @@ import anyio
 import httpx
 import structlog
 
+from app.executor.artifacts import is_acceptable, is_vegalite
 from app.executor.base import ArtifactFile, ExecutionResult
 
 logger = structlog.get_logger(__name__)
 
 _UNAVAILABLE = "The code sandbox is unavailable right now. Try again shortly."
-_ALLOWED_ARTIFACT_TYPES = frozenset({"image/png"})
 # Time for transfer and queueing on top of the code's own limit.
 _OVERHEAD_S = 60.0
 _CONNECT_ATTEMPTS = 3
@@ -96,16 +96,15 @@ class SandboxExecutor:
         """Accept only what the sandbox is supposed to produce; it is not trusted."""
         artifacts = []
         for item in items[: self._max_artifacts]:
-            content_type = item.get("content_type", "")
+            content_type = str(item.get("content_type", ""))
             try:
                 data = base64.b64decode(item.get("data_b64", ""), validate=True)
-            except (binascii.Error, ValueError):
+            except (binascii.Error, ValueError, TypeError):
                 continue
-            if content_type not in _ALLOWED_ARTIFACT_TYPES or len(data) > self._max_artifact_bytes:
+            if len(data) > self._max_artifact_bytes or not is_acceptable(content_type, data):
                 continue
-            if not data.startswith(b"\x89PNG"):
-                continue
-            filename = Path(item.get("filename", "chart.png")).name[:100] or "chart.png"
+            default = "chart.vl.json" if is_vegalite(content_type) else "chart.png"
+            filename = Path(str(item.get("filename", default))).name[:100] or default
             artifacts.append(ArtifactFile(filename, content_type, data))
         return artifacts
 

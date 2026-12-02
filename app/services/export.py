@@ -4,6 +4,10 @@ Each answer is shown with its charts and, in an appendix, the code that produced
 numbers and that code's output, so a reader can check every figure ("no number without
 code" carries over to the report). Answers are model-written markdown: raw HTML in them
 is escaped, never rendered, and unsafe link schemes are dropped.
+
+Interactive (Vega-Lite) charts are rendered to PNG here with vl-convert, offline: specs
+that reference anything external are refused, and the renderer may load nothing. A chart
+that cannot be rendered becomes a short placeholder; it never fails the export.
 """
 
 import base64
@@ -13,7 +17,10 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
+import anyio
+import structlog
 from docx import Document
 from docx.document import Document as DocxDocument
 from docx.shared import Inches, Pt
@@ -22,14 +29,22 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 from app.auth.context import WorkspaceContext
-from app.db.models import MessageRole
+from app.db.models import Artifact, MessageRole
+from app.executor.artifacts import PNG, check_renderable, is_vegalite, parse_spec
 from app.infra.storage import ObjectStore
 from app.repositories.datasets import DatasetRepository
 from app.services.audit import AuditLog
 from app.services.conversations import ConversationService
 
+logger = structlog.get_logger(__name__)
+
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 _OUTPUT_CHARS = 2_000
+_CHART_MAX_ROWS = 5_000
+_CHART_RENDER_TIMEOUT_S = 30.0
+_CHART_PLACEHOLDER = "This interactive chart could not be included in the export."
+# Rendering is CPU-heavy; a couple at a time keeps exports from starving the API.
+_RENDER_LIMITER = anyio.CapacityLimiter(2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +61,8 @@ class ReportTurn:
     error: str | None
     model: str | None
     asked_at: datetime
-    charts: list[tuple[str, bytes]] = field(default_factory=list)
+    charts: list[tuple[str, bytes | None]] = field(default_factory=list)
+    """(filename, PNG); the PNG is None for a chart that could not be rendered."""
     steps: list[CodeStep] = field(default_factory=list)
 
     @property
@@ -133,12 +149,10 @@ class ExportService:
                     )
             for artifact_id in view.artifacts_by_message.get(message.id, []):
                 artifact = artifacts.get(artifact_id)
-                if artifact is None or artifact.content_type != "image/png":
-                    continue
-                data = b"".join(
-                    [chunk async for chunk in self._storage.stream(artifact.storage_key)]
-                )
-                turn.charts.append((artifact.filename, data))
+                if artifact is not None and (
+                    artifact.content_type == PNG or is_vegalite(artifact.content_type)
+                ):
+                    turn.charts.append((artifact.filename, await self._chart_png(artifact)))
         title = view.conversation.title or "Conversation"
         return Report(
             title=title,
@@ -146,6 +160,36 @@ class ExportService:
             datasets=[d.name for d in datasets] if view.dataset_ids else [],
             turns=turns,
         )
+
+    async def _chart_png(self, artifact: Artifact) -> bytes | None:
+        data = b"".join([chunk async for chunk in self._storage.stream(artifact.storage_key)])
+        if artifact.content_type == PNG:
+            return data
+        return await render_vegalite_png(data)
+
+
+async def render_vegalite_png(data: bytes) -> bytes | None:
+    """A Vega-Lite spec rendered to PNG, or None if it cannot be (logged, never raised)."""
+    try:
+        spec = parse_spec(data)
+        check_renderable(spec, _CHART_MAX_ROWS)
+        # On timeout the worker thread is abandoned (it cannot be interrupted) but the
+        # export goes on with a placeholder.
+        with anyio.fail_after(_CHART_RENDER_TIMEOUT_S):
+            return await anyio.to_thread.run_sync(
+                _vegalite_to_png, spec, abandon_on_cancel=True, limiter=_RENDER_LIMITER
+            )
+    except Exception as exc:  # noqa: BLE001  (a chart must never fail the export)
+        logger.warning("export_chart_render_failed", error_type=type(exc).__name__)
+        return None
+
+
+def _vegalite_to_png(spec: dict[str, Any]) -> bytes:
+    import vl_convert  # imported on first use: it starts a JavaScript runtime
+
+    # An empty allow-list means the renderer may load nothing, not even local files.
+    png: bytes = vl_convert.vegalite_to_png(spec, scale=2, allowed_base_urls=[])
+    return png
 
 
 # --- HTML -------------------------------------------------------------------------------
@@ -191,8 +235,11 @@ def render_html(report: Report) -> str:
         else:
             parts.append(f"<div class='answer'>{_MARKDOWN.render(turn.answer)}</div>")
             parts.append(f"<p class='meta'>{esc(turn.model or '')}{badge}</p>")
-        for filename, data in turn.charts:
-            encoded = base64.b64encode(data).decode()
+        for filename, png in turn.charts:
+            if png is None:
+                parts.append(f"<p class='meta chart-missing'>{esc(_CHART_PLACEHOLDER)}</p>")
+                continue
+            encoded = base64.b64encode(png).decode()
             parts.append(f"<img alt='{esc(filename)}' src='data:image/png;base64,{encoded}'>")
         if turn.steps:
             parts.append("<details><summary>How this was computed</summary>")
@@ -227,8 +274,11 @@ def render_docx(report: Report) -> bytes:
             status = "verified by code" if turn.verified else "not verified"
             note = document.add_paragraph(f"{turn.model or ''} · {status}")
             note.runs[0].italic = True
-        for _, data in turn.charts:
-            document.add_picture(io.BytesIO(data), width=Inches(6))
+        for _, png in turn.charts:
+            if png is None:
+                document.add_paragraph(_CHART_PLACEHOLDER).runs[0].italic = True
+                continue
+            document.add_picture(io.BytesIO(png), width=Inches(6))
 
     with_code = [(n, t) for n, t in enumerate(report.turns, start=1) if t.steps]
     if with_code:

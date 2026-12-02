@@ -176,13 +176,22 @@ services:
   api:
     build: .
     env_file: .env
-    environment: *container-urls
+    environment:
+      <<: *container-urls
+      BELLA_CORS_ORIGINS: '["http://localhost:5173"]'
     ports: ["8000:8000"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       minio: { condition: service_healthy }
       keycloak: { condition: service_healthy }
+
+  # The web app (static files). Sign-in goes to Keycloak and API calls to the api service,
+  # both from the browser, so this container needs no backend connections.
+  web:
+    build: ./web
+    ports: ["5173:80"]
+    depends_on: [api]
 
 networks:
   default: {}

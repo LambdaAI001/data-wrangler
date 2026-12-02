@@ -1,0 +1,174 @@
+/** Shapes of the Bella API's responses (see the backend's app/schemas). */
+
+export type Role = "viewer" | "member" | "admin" | "owner";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  role: Role;
+  monthly_token_budget: number | null;
+  created_at: string;
+}
+
+export interface Me {
+  id: string;
+  email: string | null;
+  name: string | null;
+  workspaces: Workspace[];
+}
+
+export type DatasetStatus = "uploaded" | "processing" | "ready" | "failed";
+
+export interface Dataset {
+  id: string;
+  name: string;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  sheet_name: string | null;
+  upload_group_id: string;
+  status: DatasetStatus;
+  connection_id: string | null;
+  row_count: number | null;
+  column_count: number | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProfileColumn {
+  name: string;
+  dtype: string;
+  null_count: number;
+  unique_count: number;
+  numeric_text_share?: number;
+  non_numeric_values?: string[];
+}
+
+export interface DatasetDetail extends Dataset {
+  profile: {
+    row_count: number;
+    column_count: number;
+    columns: ProfileColumn[];
+    sample_rows: Record<string, unknown>[];
+  } | null;
+  source_query: string | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string | null;
+  message_count: number;
+  created_at: string;
+  last_activity_at: string;
+}
+
+export interface ToolCall {
+  call_id: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  output: string;
+  is_error: boolean;
+  duration_ms: number;
+}
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  tool_calls: ToolCall[] | null;
+  model: string | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  latency_ms: number | null;
+  cost_usd: string | null;
+  error_message: string | null;
+  artifact_ids: string[];
+  created_at: string;
+}
+
+export interface ConversationDetail {
+  id: string;
+  title: string | null;
+  dataset_ids: string[];
+  created_at: string;
+  updated_at: string;
+  messages: Message[];
+}
+
+export interface Member {
+  user_id: string;
+  email: string | null;
+  name: string | null;
+  role: Role;
+  joined_at: string;
+}
+
+export interface UsageRow {
+  key: string | null;
+  answers: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_usd: string | null;
+  unpriced_answers: number;
+}
+
+export interface UsageReport {
+  start: string;
+  end: string;
+  group_by: string;
+  total: UsageRow;
+  groups: UsageRow[];
+  monthly_token_budget: number | null;
+  used_this_month: number;
+}
+
+export interface AuditEvent {
+  id: string;
+  created_at: string;
+  actor_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  details: Record<string, unknown>;
+}
+
+export type ConnectionKind = "postgres" | "mysql" | "sqlserver";
+
+export interface Connection {
+  id: string;
+  name: string;
+  kind: ConnectionKind;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  options: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminWorkspace {
+  id: string;
+  name: string;
+  created_at: string;
+  members: number;
+  datasets: number;
+  monthly_token_budget: number | null;
+  tokens_this_month: number;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string | null;
+  name: string | null;
+  created_at: string;
+  workspaces: number;
+}

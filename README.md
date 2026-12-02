@@ -79,8 +79,12 @@ Notes on these requests:
   `X-Workspace-ID: <id>`; `/me` lists their workspaces.
 - **Streamed answers.** The question endpoint streams Server-Sent Events: `message_start`,
   `tool_call` (with the code), `tool_result`, `artifact` (charts, fetched from
-  `/api/v1/artifacts/<id>`), then `answer` or `error`, then `done`. A client that loses
-  the stream can replay it from
+  `/api/v1/artifacts/<id>`), then `answer` or `error`, then `done`. The answer text
+  streams as it is written: `answer_delta` events add text to a draft, and
+  `answer_reset` clears the draft when it turns out not to be the answer (the model went
+  on to run code, the answer was sent back for verification, or the fallback model took
+  over). The final `answer` event is authoritative. A client that loses the stream can
+  replay it, deltas included, from
   `GET /api/v1/conversations/<id>/messages/<user-message-id>/events` for an hour.
 
 The `bella-cli` client uses Keycloak's password grant. It exists for local testing only;

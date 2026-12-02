@@ -14,7 +14,14 @@ import structlog
 from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
+from app.agent.events import (
+    AgentEvent,
+    AnswerDeltaEvent,
+    AnswerResetEvent,
+    ArtifactEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -90,8 +97,16 @@ class TurnRunner:
         async def record_artifact(file: ArtifactFile) -> Artifact:
             return await self._artifacts.record(turn.workspace_id, turn.conversation_id, file)
 
+        draft_open = False  # answer_delta sent and not yet reset
+
         async def emit(event: AgentEvent) -> None:
-            await send(*self._event(event))
+            nonlocal draft_open
+            name, data = self._event(event)
+            await send(name, data)
+            if name == "answer_delta":
+                draft_open = True
+            elif name == "answer_reset":
+                draft_open = False
 
         outcome: AgentOutcome | None = None
         error: tuple[str, str] | None = None
@@ -135,6 +150,9 @@ class TurnRunner:
                 },
             )
         else:
+            if draft_open:
+                # The draft will never become an answer: tell the client to drop it.
+                await send("answer_reset", {})
             code, message = error or _UNEXPECTED
             await send("error", {"code": code, "message": message, "request_id": request_id})
         await send("done", {})
@@ -231,6 +249,10 @@ class TurnRunner:
                     "content_type": event.content_type,
                     "url": f"{self._settings.api_v1_prefix}/artifacts/{event.artifact_id}",
                 }
+            case AnswerDeltaEvent():
+                return "answer_delta", {"text": event.text}
+            case AnswerResetEvent():
+                return "answer_reset", {}
 
 
 def _cost(settings: Settings, outcome: AgentOutcome) -> float | None:

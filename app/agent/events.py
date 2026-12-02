@@ -30,7 +30,19 @@ class ArtifactEvent:
     content_type: str
 
 
-AgentEvent = ToolCallEvent | ToolResultEvent | ArtifactEvent
+@dataclass(frozen=True, slots=True)
+class AnswerDeltaEvent:
+    """More text of the draft answer (coalesced; not one event per token)."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerResetEvent:
+    """The draft streamed so far is not the final answer; clients clear it."""
+
+
+AgentEvent = ToolCallEvent | ToolResultEvent | ArtifactEvent | AnswerDeltaEvent | AnswerResetEvent
 EmitEvent = Callable[[AgentEvent], Awaitable[None]]
 
 

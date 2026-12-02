@@ -20,6 +20,7 @@ from haystack.dataclasses import ChatMessage, ChatRole
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
 from app.agent.events import EmitEvent
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
+from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
 from app.core.config import Settings
 from app.core.errors import ServiceUnavailableError
@@ -85,7 +86,7 @@ class AgentService:
         record_artifact: RecordArtifact,
         emit: EmitEvent,
     ) -> AgentOutcome:
-        """Answer ``question``, emitting tool events as they happen.
+        """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
         Safety net: if the model answers without running any code, it is asked once to
         verify its answer with run_python before the answer is accepted.
@@ -93,6 +94,7 @@ class AgentService:
         if self._generator is None:
             raise AgentUnavailableError("The language model is not configured.")
         started = time.perf_counter()
+        stream = AnswerStream(emit)
 
         async with _temporary_directory() as workdir:
             views = assign_variables(datasets, self._settings.executor_eager_load_max_bytes)
@@ -101,7 +103,7 @@ class AgentService:
                 DatasetFiles(self._parquet or RunLocalFiles(self._storage, workdir)),
                 self._executor,
                 record_artifact,
-                emit,
+                stream.emit,
                 self._settings,
             )
             agent = Agent(
@@ -111,20 +113,25 @@ class AgentService:
                 max_agent_steps=self._settings.agent_max_steps,
             )
             messages = [*self._history_messages(history), ChatMessage.from_user(question)]
-            result = await self._run(agent, messages)
+            result = await self._run(agent, messages, stream)
             usage = _Usage.of(result)
             reprompted = False
 
             if toolbox.code_runs == 0 and result.get("exit_reason") != _MAX_STEPS:
                 reprompted = True
                 logger.info("agent_reprompted_to_verify")
+                # The unverified answer was streamed as a draft; it will be replaced.
+                await stream.reset()
                 follow_up = [m for m in result["messages"] if not m.is_from(ChatRole.SYSTEM)]
-                result = await self._run(agent, [*follow_up, ChatMessage.from_user(VERIFY_PROMPT)])
+                result = await self._run(
+                    agent, [*follow_up, ChatMessage.from_user(VERIFY_PROMPT)], stream
+                )
                 usage = usage + _Usage.of(result)
 
         last: ChatMessage = result["last_message"]
         if result.get("exit_reason") == _MAX_STEPS:
             answer = MAX_STEPS_ANSWER
+            await stream.reset()
         else:
             answer = (last.text or "").strip()
         outcome = AgentOutcome(
@@ -149,10 +156,13 @@ class AgentService:
         )
         return outcome
 
-    async def _run(self, agent: Agent, messages: list[ChatMessage]) -> dict[str, Any]:
+    async def _run(
+        self, agent: Agent, messages: list[ChatMessage], stream: AnswerStream
+    ) -> dict[str, Any]:
         try:
-            return await agent.run_async(
+            result = await agent.run_async(
                 messages=messages,
+                streaming_callback=stream.on_chunk,
                 generation_kwargs={
                     "temperature": self._settings.llm_temperature,
                     "max_tokens": self._settings.llm_max_tokens,
@@ -165,6 +175,8 @@ class AgentService:
             raise AgentUnavailableError(
                 "The language model is unavailable. Please try again shortly."
             ) from exc
+        await stream.flush()
+        return result
 
     def _history_messages(self, history: Sequence[HistoryMessage]) -> list[ChatMessage]:
         window = self._settings.agent_history_messages

@@ -10,3 +10,6 @@ htmlcov/
 evals-report/
 web/node_modules/
 web/dist/
+web/e2e/screenshots/
+web/test-results/
+web/playwright-report/

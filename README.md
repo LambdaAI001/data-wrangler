@@ -14,6 +14,7 @@ once to verify its answer with the code tool.
 - Python 3.12 and [uv](https://docs.astral.sh/uv/) 0.13+
 - Docker with Docker Compose
 - An NVIDIA NIM API key (only needed to ask questions)
+- Node.js 26 (only to work on the web app outside Docker)
 
 ## Setup
 
@@ -33,6 +34,7 @@ This starts the following services:
 
 | Service | Address |
 |---|---|
+| Web app | <http://localhost:5173> |
 | API | <http://localhost:8000> (docs at `/docs`) |
 | Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
 | MinIO console | <http://localhost:9001> |
@@ -45,8 +47,15 @@ It also runs Postgres, Redis and the migrations. Add workers with
 
 ### Sign in and try it
 
-The local Keycloak realm `bella` has two users: `alice` / `alice` and `bob` / `bob`.
-Each user's first request creates their account and a personal workspace.
+Open <http://localhost:5173> and sign in. The local Keycloak realm `bella` has three
+users: `alice` / `alice`, `bob` / `bob`, and `ops` / `ops`, a platform administrator.
+Each user's first sign-in creates their account and a personal workspace.
+
+The web app covers chat (with live tool calls, charts and export), datasets (upload,
+import from a database, profiles), database connections, workspace settings (members,
+usage and budget, audit log) and, for platform administrators, every workspace and user.
+
+To call the API directly:
 
 ```bash
 TOKEN=$(curl -s -d "client_id=bella-cli&grant_type=password&username=alice&password=alice" \
@@ -77,6 +86,36 @@ Notes on these requests:
 The `bella-cli` client uses Keycloak's password grant. It exists for local testing only;
 browsers use `bella-web`, which signs in with the authorization code flow and PKCE.
 
+### Database connections
+
+Workspace admins and owners can save connections to PostgreSQL, MySQL or SQL Server
+(`/api/v1/connections`). Members then import a query's result as a dataset
+(`POST /api/v1/datasets/import` with `connection_id`, `name` and `query`) and refresh it
+later (`POST /api/v1/datasets/{id}/refresh`). The agent never queries customer databases
+itself; it works on the imported copy.
+
+- **Setup.** Set `BELLA_SECRETS_KEYS` (see `.env.example`); passwords are stored encrypted
+  with it and never returned by the API.
+- **Read only.** Only a single `SELECT` (or `WITH … SELECT`) is accepted. Imports run in
+  read-only transactions on PostgreSQL and MySQL. SQL Server has no such mode, so use an
+  account with read-only rights there (good practice for every database).
+- **Network.** Connections may reach public addresses only; private, loopback and
+  link-local addresses are refused unless listed in `BELLA_CONNECTION_ALLOWED_HOSTS` or
+  `BELLA_CONNECTION_ALLOWED_NETWORKS`. The address is checked after DNS resolution.
+- **Local test databases.** `docker compose --profile connectors up -d mysql sqlserver`
+  starts MySQL (`root` / `bella-test`, database `customer_test`) and SQL Server
+  (`sa` / `Bella-test-1`). Allow them with
+  `BELLA_CONNECTION_ALLOWED_HOSTS=["mysql", "sqlserver"]`.
+
+### Export and administration
+
+- **Export.** `GET /api/v1/conversations/{id}/export?format=html|docx` downloads a
+  conversation as a self-contained HTML page or a Word document, with its charts and, in an
+  appendix, the code behind each answer and its output.
+- **Platform administration.** Users with the Keycloak realm role `bella-admin`
+  (`BELLA_AUTH_PLATFORM_ADMIN_ROLE`) can use `/api/v1/admin`: every workspace and user,
+  platform usage, and any workspace's token budget. Grant the role in Keycloak.
+
 ### Running the API outside Docker
 
 ```bash
@@ -85,6 +124,17 @@ uv run alembic upgrade head
 uv run uvicorn app.main:create_app --factory --reload --port 8000
 uv run python -m app.worker            # in a second terminal
 ```
+
+For the web app with hot reload (it uses the same port, so stop the `web` container first):
+
+```bash
+docker compose stop web
+cd web && npm ci && npm run dev        # http://localhost:5173
+```
+
+It reads `VITE_API_URL`, `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID` and
+`VITE_PLATFORM_ADMIN_ROLE` (defaults suit the local stack). In the Docker image they are
+build arguments, since Vite builds them into the bundle.
 
 Outside Docker, code runs in a local subprocess (`BELLA_EXECUTOR_BACKEND=subprocess`). That
 is **not** a security boundary; use it only for development.
@@ -96,7 +146,11 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 uv run pytest                          # unit tests: no services, no network
 uv run pytest -m integration           # needs: docker compose up -d postgres redis minio
 docker compose exec -T worker python - < scripts/check_sandbox.py   # attacks the sandbox
+cd web && npm run typecheck && npm test && npm run build           # web app
 ```
+
+Live connector tests (`tests/integration/test_connectors_live.py`) also need the
+`connectors` compose profile running; they are skipped when its databases are down.
 
 End-to-end smoke test (calls the real NVIDIA API and spends tokens): set
 `BELLA_NVIDIA_API_KEY` and `BELLA_E2E_BALANCE_SHEET_CSV` (path to the Stats NZ file
@@ -136,7 +190,10 @@ app/
   db/             SQLAlchemy models and session; migrations live in migrations/
   infra/          object storage (S3 API via aioboto3), Redis, rate limiter, turn event
                   streams, Parquet cache
+  connectors/     customer databases: drivers, query validation, egress guard,
+                  credential encryption, Parquet writer
   core/           settings, logging, middleware (request context, body limits), errors
+web/              React + TypeScript single-page app (Vite), served by nginx in Docker
 ```
 
 - **Authentication.** Every `/api/v1` route needs a bearer token from Keycloak. Tokens are
@@ -144,8 +201,9 @@ app/
   Keycloak owns identity; Bella keeps users, workspaces and memberships.
 - **Workspaces and roles.** A user can belong to several workspaces, each with a role:
   - **Viewer:** reads datasets and asks questions.
-  - **Member:** also uploads and deletes datasets.
-  - **Admin:** also manages members, sees every conversation and reads the audit log.
+  - **Member:** also uploads, imports and deletes datasets.
+  - **Admin:** also manages members and database connections, sees every conversation,
+    and reads the audit log and usage.
   - **Owner:** also manages admins and other owners.
 
   Datasets are shared across the workspace. Conversations and their charts are private to
@@ -192,6 +250,10 @@ app/
   ID. Spans never include prompts, code or data values, and SQL is recorded with
   placeholders. Locally, Grafana shows it all, including a "Bella" dashboard with answers,
   latency, tokens, cost, tools, jobs, queue wait and refusals.
+- **Web app.** A static React app that signs in to Keycloak (`bella-web`, code flow with
+  PKCE; tokens kept in session storage and renewed silently) and calls the API with CORS.
+  It reads answer streams with `fetch`, since `EventSource` can't send a token. Answers
+  are rendered as markdown with raw HTML disabled.
 - **Errors.** Every error uses one envelope:
   `{"error": {"code", "message", "details", "request_id"}}`.
 - **Third-party telemetry.** Haystack's own usage telemetry to its vendor is disabled.

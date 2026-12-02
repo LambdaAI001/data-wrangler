@@ -6,4 +6,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .coverage
-htmlcov/evals-report/
+htmlcov/
+evals-report/
+web/node_modules/
+web/dist/

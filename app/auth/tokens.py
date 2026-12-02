@@ -24,6 +24,8 @@ class Principal:
     subject: str
     email: str | None
     name: str | None
+    roles: frozenset[str] = frozenset()
+    """Keycloak realm roles (``realm_access.roles``), e.g. the platform admin role."""
 
 
 class TokenVerifier:
@@ -63,4 +65,13 @@ class TokenVerifier:
             subject=claims["sub"],
             email=claims.get("email") if isinstance(claims.get("email"), str) else None,
             name=name if isinstance(name, str) else None,
+            roles=_realm_roles(claims),
         )
+
+
+def _realm_roles(claims: dict[str, object]) -> frozenset[str]:
+    access = claims.get("realm_access")
+    roles = access.get("roles") if isinstance(access, dict) else None
+    if not isinstance(roles, list):
+        return frozenset()
+    return frozenset(role for role in roles if isinstance(role, str))

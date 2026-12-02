@@ -21,7 +21,9 @@ from app.core.errors import NotFoundError
 from app.schemas.conversations import (
     ConversationCreate,
     ConversationDetail,
+    ConversationList,
     ConversationRead,
+    ConversationSummary,
     MessageCreate,
     MessageRead,
 )
@@ -52,6 +54,43 @@ async def create_conversation(
 ) -> ConversationRead:
     view = await service.create(workspace, payload.title, payload.dataset_ids)
     return _conversation(view)
+
+
+@router.get("", response_model=ConversationList)
+async def list_conversations(
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ConversationList:
+    """Your conversations in this workspace, most recently active first."""
+    rows, total = await service.list_mine(workspace, limit=limit, offset=offset)
+    return ConversationList(
+        items=[
+            ConversationSummary(
+                id=conversation.id,
+                title=conversation.title,
+                message_count=count,
+                created_at=conversation.created_at,
+                last_activity_at=last_activity,
+            )
+            for conversation, count, last_activity in rows
+        ],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: uuid.UUID,
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+    storage: StorageDep,
+) -> None:
+    """Delete one of your conversations, with its messages and charts."""
+    await service.delete(workspace, conversation_id, storage)
 
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)

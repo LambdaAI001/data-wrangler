@@ -15,6 +15,7 @@ from app.auth.permissions import Permission
 from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
+from app.infra.storage import ObjectStore
 from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
@@ -108,6 +109,41 @@ class ConversationService:
             await self._conversations.messages(conversation.id),
             dict(artifacts),
         )
+
+    async def list_mine(
+        self, workspace: WorkspaceContext, *, limit: int, offset: int
+    ) -> tuple[list[tuple[Conversation, int, datetime]], int]:
+        return await self._conversations.list_for_user(
+            workspace.id, workspace.user_id, limit=limit, offset=offset
+        )
+
+    async def delete(
+        self, workspace: WorkspaceContext, conversation_id: uuid.UUID, storage: ObjectStore
+    ) -> None:
+        """Delete a conversation with its messages and charts. Only its creator may."""
+        conversation = await self._get(workspace, conversation_id)
+        if conversation.created_by != workspace.user_id:
+            raise PermissionDeniedError(
+                "Only the person who started this conversation can delete it."
+            )
+        messages = list(await self._conversations.messages(conversation.id))
+        if messages and self._awaiting_answer(messages[-1]):
+            raise ConflictError("Wait for the current answer to finish before deleting.")
+        keys = [a.storage_key for a in await self._conversations.artifacts(conversation.id)]
+        self._audit.record_for(
+            workspace,
+            "conversation.deleted",
+            "conversation",
+            conversation.id,
+            {"messages": len(messages), "artifacts": len(keys)},
+        )
+        await self._conversations.delete(conversation)  # messages and artifacts cascade
+        await self._session.commit()
+        for key in keys:  # after the commit: rows never point at missing files
+            try:
+                await storage.delete(key)
+            except Exception:  # an orphaned chart must not fail the request
+                logger.warning("artifact_delete_failed", key=key, exc_info=True)
 
     async def start_turn(
         self,

@@ -50,5 +50,20 @@ class ConversationRead(BaseModel):
     updated_at: datetime
 
 
+class ConversationSummary(BaseModel):
+    id: uuid.UUID
+    title: str | None
+    message_count: int
+    created_at: datetime
+    last_activity_at: datetime
+
+
+class ConversationList(BaseModel):
+    items: list[ConversationSummary]
+    total: int
+    limit: int
+    offset: int
+
+
 class ConversationDetail(ConversationRead):
     messages: list[MessageRead]

@@ -175,3 +175,17 @@ def test_admin_cannot_manage_an_owner_or_another_admin() -> None:
 def test_context_require_raises_for_missing_permission() -> None:
     with pytest.raises(PermissionDeniedError):
         _context(WorkspaceRole.VIEWER).require(Permission.DATASETS_WRITE)
+
+
+async def test_realm_roles_are_read_from_the_token(
+    verifier: TokenVerifier, settings: Settings
+) -> None:
+    with_role = await verifier.verify(
+        make_token(settings, realm_access={"roles": ["bella-admin", "offline_access"]})
+    )
+    without = await verifier.verify(make_token(settings))
+    malformed = await verifier.verify(make_token(settings, realm_access={"roles": "bella-admin"}))
+
+    assert with_role.roles == frozenset({"bella-admin", "offline_access"})
+    assert without.roles == frozenset()
+    assert malformed.roles == frozenset()  # a string is not a role list

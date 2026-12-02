@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.auth.permissions import Permission
 from app.auth.tokens import Principal, TokenVerifier
 from app.core.config import Settings
-from app.core.errors import AuthenticationError, TooManyRequestsError
+from app.core.errors import AuthenticationError, PermissionDeniedError, TooManyRequestsError
 from app.core.metrics import REFUSALS
 from app.db.models import User
 from app.infra.rate_limit import RateLimiter
@@ -81,6 +81,20 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+async def require_platform_admin(
+    principal: Annotated[Principal, Depends(get_principal)],
+    user: CurrentUser,
+    settings: SettingsDep,
+) -> User:
+    """The caller holds the platform admin realm role in Keycloak."""
+    if settings.auth_platform_admin_role not in principal.roles:
+        raise PermissionDeniedError("This requires the platform administrator role.")
+    return user
+
+
+PlatformAdmin = Annotated[User, Depends(require_platform_admin)]
 
 
 class RateLimit:

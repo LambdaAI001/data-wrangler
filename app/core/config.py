@@ -131,6 +131,8 @@ class Settings(BaseSettings):
     """Where to fetch signing keys; defaults to the issuer's. Differs in Docker, where the
     API reaches Keycloak by service name while tokens name the public URL as issuer."""
     auth_audience: str = "bella-api"
+    auth_platform_admin_role: str = "bella-admin"
+    """Keycloak realm role granting the platform admin API (all workspaces)."""
     auth_leeway_s: int = Field(default=30, ge=0)
     auth_jwks_cache_s: int = Field(default=300, ge=10)
 

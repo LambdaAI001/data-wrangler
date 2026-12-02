@@ -147,8 +147,19 @@ async def user(
     return user
 
 
-def auth_headers(settings: Settings, user: User, workspace_id: uuid.UUID | None) -> dict[str, str]:
-    token = make_token(settings, subject=user.subject, email=user.email, name=user.display_name)
+def auth_headers(
+    settings: Settings,
+    user: User,
+    workspace_id: uuid.UUID | None,
+    roles: tuple[str, ...] = (),
+) -> dict[str, str]:
+    token = make_token(
+        settings,
+        subject=user.subject,
+        email=user.email,
+        name=user.display_name,
+        realm_access={"roles": list(roles)} if roles else None,
+    )
     headers = {"Authorization": f"Bearer {token}"}
     if workspace_id is not None:
         headers["X-Workspace-ID"] = str(workspace_id)
@@ -249,6 +260,7 @@ class LiveApp:
         as_user: User | None = None,
         workspace_id: uuid.UUID | object | None = LIVE_WORKSPACE,
         rate_limiter: RateLimiter | None = None,
+        roles: tuple[str, ...] = (),
     ) -> AsyncIterator[AsyncClient]:
         """``as_user`` need not exist yet (first login); ``workspace_id=None`` sends no
         X-Workspace-ID header."""
@@ -280,7 +292,7 @@ class LiveApp:
         transport = ASGITransport(app=app, raise_app_exceptions=False)
         selected = self.workspace_id if workspace_id is LIVE_WORKSPACE else workspace_id
         headers = auth_headers(
-            self.settings, as_user or self.owner, cast(uuid.UUID | None, selected)
+            self.settings, as_user or self.owner, cast(uuid.UUID | None, selected), roles
         )
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(worker.run)

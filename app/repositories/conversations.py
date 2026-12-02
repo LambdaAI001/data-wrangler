@@ -2,8 +2,9 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Artifact, Conversation, Message, conversation_datasets
@@ -58,3 +59,29 @@ class ConversationRepository:
             .order_by(Artifact.created_at, Artifact.filename)
         )
         return (await self._session.execute(statement)).scalars().all()
+
+    async def list_for_user(
+        self, workspace_id: uuid.UUID, user_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[list[tuple[Conversation, int, datetime]], int]:
+        """The user's conversations, most recently active first, with message counts."""
+        count = func.count(Message.id)
+        last_activity = func.coalesce(func.max(Message.created_at), Conversation.created_at)
+        statement = (
+            select(Conversation, count, last_activity)
+            .outerjoin(Message, Message.conversation_id == Conversation.id)
+            .where(Conversation.workspace_id == workspace_id, Conversation.created_by == user_id)
+            .group_by(Conversation.id)
+            .order_by(last_activity.desc(), Conversation.id)
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = [(c, int(n), at) for c, n, at in (await self._session.execute(statement)).all()]
+        total = await self._session.scalar(
+            select(func.count()).where(
+                Conversation.workspace_id == workspace_id, Conversation.created_by == user_id
+            )
+        )
+        return rows, int(total or 0)
+
+    async def delete(self, conversation: Conversation) -> None:
+        await self._session.delete(conversation)

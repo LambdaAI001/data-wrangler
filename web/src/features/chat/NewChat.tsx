@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import { CheckIcon, DatabaseIcon, MessagesSquareIcon, SparklesIcon } from "lucide-react";
+import { CheckIcon, DatabaseIcon, SparklesIcon } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -11,6 +11,7 @@ import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 
 import { Composer } from "./Composer";
@@ -21,12 +22,8 @@ import { suggestQuestions, type ProfiledDataset } from "./suggestions";
 /** How many datasets' profiles feed the starter questions. */
 const PROFILE_LIMIT = 3;
 
-export interface NewChatProps {
-  onOpenList?: () => void;
-}
-
 /** The welcome screen: Bella, a dataset picker, starter questions and the composer. */
-export function NewChat({ onOpenList }: NewChatProps) {
+export function NewChat() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const datasets = useReadyDatasets();
@@ -77,13 +74,9 @@ export function NewChat({ onOpenList }: NewChatProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {onOpenList && (
-        <div className="flex h-12 shrink-0 items-center px-3 md:hidden">
-          <Button type="button" variant="ghost" size="icon-sm" onClick={onOpenList} aria-label="Show conversations">
-            <MessagesSquareIcon />
-          </Button>
-        </div>
-      )}
+      <div className="flex h-12 shrink-0 items-center px-3">
+        <SidebarTrigger aria-label="Toggle navigation" />
+      </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto flex w-full max-w-2xl flex-col items-center px-4 pt-8 pb-10 sm:pt-14">
           <motion.div

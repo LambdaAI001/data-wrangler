@@ -41,7 +41,7 @@ test("shell navigation reaches every page", async ({ page }) => {
   await nav.getByRole("link", { name: "Workspace" }).click();
   await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole("tab", { name: "Members" })).toBeVisible();
-  await nav.getByRole("link", { name: "Chat" }).click();
+  await nav.getByRole("link", { name: "New chat" }).click();
   await expect(page.getByRole("heading", { name: "What would you like to know?" })).toBeVisible();
   // Collapsing the sidebar keeps the icon rail.
   await page.getByRole("button", { name: "Toggle navigation" }).click();

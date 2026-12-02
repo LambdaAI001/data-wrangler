@@ -29,9 +29,6 @@ import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -39,6 +36,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { RecentConversations } from "@/features/chat/ConversationSidebar";
 import { type Theme, useTheme } from "@/lib/theme";
 import { BellaMark } from "./Mascot";
 import { isActivePath, type NavItem } from "./nav";
@@ -92,58 +90,60 @@ export function AppSidebar({ me, workspace, items, onOpenPalette }: AppSidebarPr
         {me && me.workspaces.length > 0 && workspace && (
           <WorkspaceSwitcher workspaces={me.workspaces} current={workspace} />
         )}
+        <SidebarMenu className="mt-1">
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              asChild
+              variant="outline"
+              tooltip="New chat"
+              isActive={pathname === "/chat"}
+              className="h-9 rounded-full border border-sidebar-border bg-background font-medium shadow-xs data-[active=true]:bg-background data-[active=true]:text-sidebar-foreground"
+            >
+              <Link to="/chat" onClick={closeOnMobile}>
+                <SquarePenIcon />
+                <span>New chat</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              tooltip="Search"
+              onClick={() => {
+                closeOnMobile();
+                onOpenPalette();
+              }}
+            >
+              <SearchIcon />
+              <span>Search</span>
+              <kbd className="ml-auto rounded border bg-background px-1.5 font-mono text-[0.65rem] text-muted-foreground group-data-[collapsible=icon]:hidden">
+                {isMac ? "⌘K" : "Ctrl K"}
+              </kbd>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          {items
+            .filter((item) => item.to !== "/chat")
+            .map((item) => {
+              const active = isActivePath(pathname, item.to);
+              return (
+                <SidebarMenuItem key={item.to}>
+                  <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
+                    <NavLink to={item.to} onClick={closeOnMobile} aria-current={active ? "page" : undefined}>
+                      <item.icon />
+                      <span>{item.label}</span>
+                    </NavLink>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              );
+            })}
+        </SidebarMenu>
       </SidebarHeader>
 
+      <div aria-hidden="true" className="mx-3 h-px shrink-0 bg-sidebar-border group-data-[collapsible=icon]:hidden" />
+
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild tooltip="New conversation">
-                  <Link to="/chat" onClick={closeOnMobile}>
-                    <SquarePenIcon />
-                    <span>New conversation</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  tooltip="Search"
-                  onClick={() => {
-                    closeOnMobile();
-                    onOpenPalette();
-                  }}
-                >
-                  <SearchIcon />
-                  <span>Search</span>
-                  <kbd className="ml-auto rounded border bg-background px-1.5 font-mono text-[0.65rem] text-muted-foreground group-data-[collapsible=icon]:hidden">
-                    {isMac ? "⌘K" : "Ctrl K"}
-                  </kbd>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {items.map((item) => {
-                const active = isActivePath(pathname, item.to);
-                return (
-                  <SidebarMenuItem key={item.to}>
-                    <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
-                      <NavLink to={item.to} onClick={closeOnMobile} aria-current={active ? "page" : undefined}>
-                        <item.icon />
-                        <span>{item.label}</span>
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        <RecentConversations onNavigate={closeOnMobile} />
       </SidebarContent>
 
       <SidebarFooter>

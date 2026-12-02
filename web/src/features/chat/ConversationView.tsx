@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { DatabaseIcon, EllipsisIcon, MessagesSquareIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { DatabaseIcon, EllipsisIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useWorkspace } from "@/hooks";
 
 import { Composer } from "./Composer";
@@ -97,10 +98,9 @@ export interface ConversationViewProps {
   /** A question to send as soon as the view opens (from the new-chat screen). */
   initialQuestion?: string | null;
   onInitialQuestionSent?: () => void;
-  onOpenList?: () => void;
 }
 
-export function ConversationView({ id, initialQuestion, onInitialQuestionSent, onOpenList }: ConversationViewProps) {
+export function ConversationView({ id, initialQuestion, onInitialQuestionSent }: ConversationViewProps) {
   const navigate = useNavigate();
   const turn = useTurn(id);
   const { live, awaitingSince, stopAwaiting } = turn;
@@ -183,11 +183,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent, o
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4">
-        {onOpenList && (
-          <Button type="button" variant="ghost" size="icon-sm" className="md:hidden" onClick={onOpenList} aria-label="Show conversations">
-            <MessagesSquareIcon />
-          </Button>
-        )}
+        <SidebarTrigger aria-label="Toggle navigation" className="-ml-1" />
         {conversation ? (
           <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{conversationTitle(conversation)}</h1>
         ) : (

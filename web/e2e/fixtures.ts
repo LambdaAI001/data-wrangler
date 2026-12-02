@@ -87,8 +87,8 @@ export async function signIn(page: Page, user: UserName = "alice", landing = "/c
   await page.waitForURL((url) => url.port === "5173" && !url.pathname.startsWith("/callback"), {
     timeout: 30_000,
   });
-  // The shell is up once the header renders (the sidebar is a hidden sheet on phones).
-  await expect(page.getByRole("button", { name: "Open command palette" })).toBeVisible({ timeout: 30_000 });
+  // The shell is up once the sidebar toggle renders (every page has one, phones included).
+  await expect(page.getByRole("button", { name: "Toggle navigation" })).toBeVisible({ timeout: 30_000 });
 }
 
 /** Waits until fonts, images and pending network have settled, for stable screenshots. */

@@ -179,6 +179,12 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
   );
   const restricted = (conversation?.dataset_ids.length ?? 0) > 0;
   const busy = live !== null;
+  /** Rewrite is offered on the latest answer only, and not while another answer is running. */
+  const rewriteFor = (list: Message[], index: number): (() => void) | undefined => {
+    if (busy || index !== list.length - 1) return undefined;
+    const question = list.slice(0, index).findLast((m) => m.role === "user")?.content;
+    return question ? () => void turn.send(question) : undefined;
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -229,11 +235,16 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
                 Ask your first question below.
               </div>
             )}
-            {saved.map((message) =>
+            {saved.map((message, index) =>
               message.role === "user" ? (
                 <UserMessage key={message.id} content={message.content} />
               ) : (
-                <SavedAssistantMessage key={message.id} message={message} conversationId={id} />
+                <SavedAssistantMessage
+                  key={message.id}
+                  message={message}
+                  conversationId={id}
+                  onRewrite={rewriteFor(saved, index)}
+                />
               ),
             )}
             {live && <LiveTurnView turn={live} conversationId={id} />}

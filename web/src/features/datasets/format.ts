@@ -160,10 +160,14 @@ export function formatShare(share: number): string {
   return `${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%`;
 }
 
-/** Text for a sample cell (objects as JSON, null as empty). */
+const MIDNIGHT = /^(\d{4}-\d{2}-\d{2})[T ]00:00(?::00(?:\.0+)?)?(?:Z|[+-]00:?00)?$/;
+
+/** Text for a sample cell (objects as JSON, null as empty, midnight timestamps as dates). */
 export function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "";
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+  if (typeof value === "object") return JSON.stringify(value);
+  const text = String(value);
+  return MIDNIGHT.exec(text)?.[1] ?? text;
 }
 
 /**

@@ -3,6 +3,8 @@ import {
   CheckIcon,
   CopyIcon,
   FileDownIcon,
+  InfoIcon,
+  RotateCcwIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
 } from "lucide-react";
@@ -57,6 +59,45 @@ export interface AnswerMeta {
   completionTokens: number | null;
   costUsd: string | null;
   latencyMs: number | null;
+}
+
+/** Label/value rows for the answer details tooltip (unknown parts are left out). */
+export function metaRows(meta: AnswerMeta): [string, string][] {
+  const rows: [string, string][] = [];
+  if (meta.latencyMs !== null) rows.push(["Time", formatDuration(meta.latencyMs)]);
+  if (meta.promptTokens !== null || meta.completionTokens !== null) {
+    const tokens = (meta.promptTokens ?? 0) + (meta.completionTokens ?? 0);
+    rows.push(["Tokens", tokens.toLocaleString("en-US")]);
+  }
+  if (meta.costUsd !== null && !Number.isNaN(Number(meta.costUsd))) {
+    rows.push(["Cost", `$${Number(meta.costUsd).toFixed(4)}`]);
+  }
+  if (meta.model) rows.push(["Model", meta.model]);
+  return rows;
+}
+
+function DetailsAction({ meta }: { meta: AnswerMeta }) {
+  const rows = metaRows(meta);
+  if (rows.length === 0) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Answer details: ${formatMeta(meta)}`}>
+          <InfoIcon />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-72">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+          {rows.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="opacity-70">{label}</dt>
+              <dd className="m-0 font-medium break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 /** "model · 1,234 tokens · $0.0021 · 4.2 s" (parts that are unknown are left out). */
@@ -165,6 +206,8 @@ export interface AssistantTurnProps {
   error?: string | null;
   /** Shown instead of the answer while nothing has streamed yet. */
   placeholder?: React.ReactNode;
+  /** Ask the same question again (shown on the latest answer only). */
+  onRewrite?: () => void;
 }
 
 /** One answer from Bella: step timeline, the answer, its charts and a footer. */
@@ -181,6 +224,7 @@ export function AssistantTurn({
   meta = null,
   error = null,
   placeholder,
+  onRewrite,
 }: AssistantTurnProps) {
   const openPanel = useOpenPanel();
   const steps = entries.filter((e): e is Step => e.kind === "step");
@@ -213,7 +257,12 @@ export function AssistantTurn({
             className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
           >
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>{error}</span>
+            <span className="flex-1">{error}</span>
+            {onRewrite && (
+              <Button type="button" variant="outline" size="xs" className="shrink-0 bg-background" onClick={onRewrite}>
+                <RotateCcwIcon /> Try again
+              </Button>
+            )}
           </div>
         ) : content ? (
           <MessageContent className="w-full text-[0.95rem] leading-relaxed">
@@ -243,7 +292,12 @@ export function AssistantTurn({
               verified={verified}
               onOpen={verified && steps.length > 0 ? () => open("code") : undefined}
             />
-            <MessageActions className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100">
+            <MessageActions className="ml-auto gap-0.5 text-muted-foreground">
+              {onRewrite && (
+                <MessageAction tooltip="Rewrite: ask this again" onClick={onRewrite}>
+                  <RotateCcwIcon />
+                </MessageAction>
+              )}
               <CopyAction text={content} />
               <DropdownMenu>
                 <Tooltip>
@@ -260,12 +314,8 @@ export function AssistantTurn({
                   <ExportMenuItems conversationId={conversationId} />
                 </DropdownMenuContent>
               </DropdownMenu>
+              {meta && <DetailsAction meta={meta} />}
             </MessageActions>
-            {meta && formatMeta(meta) && (
-              <span className="text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100">
-                {formatMeta(meta)}
-              </span>
-            )}
           </div>
         )}
       </div>
@@ -277,9 +327,11 @@ export function AssistantTurn({
 export function SavedAssistantMessage({
   message,
   conversationId,
+  onRewrite,
 }: {
   message: ApiMessage;
   conversationId: string;
+  onRewrite?: () => void;
 }) {
   const artifacts: ArtifactRef[] = message.artifact_ids.map((id) => ({ id, callId: null }));
   return (
@@ -292,6 +344,7 @@ export function SavedAssistantMessage({
       elapsedMs={message.latency_ms ?? undefined}
       verified={isVerifiedMessage(message)}
       error={message.error_message}
+      onRewrite={onRewrite}
       meta={{
         model: message.model,
         promptTokens: message.prompt_tokens,

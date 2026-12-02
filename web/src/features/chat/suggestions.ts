@@ -5,35 +5,41 @@
 
 export interface ProfiledDataset {
   name: string;
-  columns: ReadonlyArray<{ name: string; dtype: string }>;
+  columns: ReadonlyArray<{ name: string; dtype: string; numeric_text_share?: number }>;
 }
 
-const ID_LIKE = /(^id$|^id_|_id$|^uuid$|^key$|_key$|^index$)/i;
+const ID_LIKE = /(^id$|^id_|_id$|^uuid$|^key$|_key$|^index$|^code$|_code$)/i;
+/** Text columns whose values are at least this share numbers are treated as numbers. */
+const NUMERIC_TEXT = 0.8;
 const DATE_NAME = /(date|month|year|period|quarter|week|day|time|_at$)/i;
 
 type Kind = "numeric" | "date" | "category" | "other";
 
-export function columnKind(name: string, dtype: string): Kind {
+export function columnKind(name: string, dtype: string, numericTextShare?: number): Kind {
   const type = dtype.toLowerCase();
   if (type.startsWith("datetime") || type.startsWith("period")) return "date";
   if (ID_LIKE.test(name)) return "other";
   if (/^(u?int|float|decimal|double)/.test(type) || type === "number") {
-    // A numeric "year" or "month" column reads better as the time axis.
-    return /^(year|month|quarter|week)$/i.test(name) ? "date" : "numeric";
+    // A numeric "year", "month" or "period" column reads better as the time axis.
+    return DATE_NAME.test(name) && !/_at$|time/i.test(name) ? "date" : "numeric";
   }
-  if (DATE_NAME.test(name) && (type === "object" || type.startsWith("string"))) return "date";
-  if (type === "object" || type.startsWith("string") || type === "category" || type === "bool" || type === "boolean") {
+  if (numericTextShare !== undefined && numericTextShare >= NUMERIC_TEXT) return "numeric";
+  const text = type === "object" || type === "str" || type.startsWith("string");
+  if (DATE_NAME.test(name) && text) return "date";
+  if (text || type === "category" || type === "bool" || type === "boolean") {
     return "category";
   }
   return "other";
 }
 
-const pretty = (column: string): string => column.replace(/_/g, " ").trim();
+const pretty = (column: string): string => column.replace(/_/g, " ").trim().toLowerCase();
 
 /** Up to five questions for one dataset, best first. */
 export function questionsFor(dataset: ProfiledDataset): string[] {
   const byKind = (kind: Kind) =>
-    dataset.columns.filter((c) => columnKind(c.name, c.dtype) === kind).map((c) => c.name);
+    dataset.columns
+      .filter((c) => columnKind(c.name, c.dtype, c.numeric_text_share) === kind)
+      .map((c) => c.name);
   const numeric = byKind("numeric");
   const dates = byKind("date");
   const categories = byKind("category");
@@ -41,9 +47,9 @@ export function questionsFor(dataset: ProfiledDataset): string[] {
   const [num, num2] = numeric;
   const [date] = dates;
   const [cat, cat2] = categories;
-  if (num && date) out.push(`What is the trend of ${pretty(num)} over ${pretty(date)}?`);
-  if (num && cat) out.push(`Top 10 ${pretty(cat)} by total ${pretty(num)}`);
-  if (num && num2) out.push(`How are ${pretty(num)} and ${pretty(num2)} related?`);
+  if (num && date) out.push(`How has total ${pretty(num)} changed over time?`);
+  if (num && cat) out.push(`Which ${pretty(cat)} has the highest total ${pretty(num)}?`);
+  if (num && num2) out.push(`Is ${pretty(num)} correlated with ${pretty(num2)}?`);
   if (cat && !num) out.push(`How are records in ${dataset.name} distributed by ${pretty(cat)}?`);
   if (num && cat2) out.push(`Compare average ${pretty(num)} across ${pretty(cat2)}`);
   if (num && !cat && !date) out.push(`Summarise the distribution of ${pretty(num)}`);

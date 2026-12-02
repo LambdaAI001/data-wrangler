@@ -88,6 +88,8 @@ describe("status and cells", () => {
     expect(formatCell(null)).toBe("");
     expect(formatCell(3.5)).toBe("3.5");
     expect(formatCell({ a: 1 })).toBe('{"a":1}');
+    expect(formatCell("2024-01-01T00:00:00.000")).toBe("2024-01-01");
+    expect(formatCell("2024-01-01T09:30:00")).toBe("2024-01-01T09:30:00");
   });
 
   it("describes times relative to now", () => {

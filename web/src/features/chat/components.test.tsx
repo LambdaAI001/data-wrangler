@@ -118,7 +118,7 @@ describe("AssistantTurn", () => {
     expect(openPanel).toHaveBeenCalledWith(
       expect.objectContaining({ key: "m1", tab: "code", steps }),
     );
-    expect(screen.getByText("nim · 1,234 tokens · $0.0012 · 4.2 s")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Answer details: nim · 1,234 tokens · $0.0012 · 4.2 s" })).toBeInTheDocument();
   });
 
   it("formats partial metadata", () => {

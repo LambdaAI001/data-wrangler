@@ -1,10 +1,12 @@
 import {
+  ArrowUpIcon,
   AtSignIcon,
   CheckCircle2Icon,
   DatabaseIcon,
   FileUpIcon,
   LoaderCircleIcon,
   PaperclipIcon,
+  SquareIcon,
   XCircleIcon,
   XIcon,
 } from "lucide-react";
@@ -313,7 +315,7 @@ export function Composer({
       />
       <PromptInput
         onSubmit={() => send()}
-        className="rounded-xl bg-background shadow-sm [&_[data-slot=input-group]]:rounded-xl"
+        className="rounded-2xl bg-background shadow-sm [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-border/80 [&_[data-slot=input-group]]:shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_16px_-4px_rgb(0_0_0/0.08)]"
       >
         {(mentions.length > 0 || uploads.length > 0) && (
           <PromptInputHeader className="px-3 pt-2.5">
@@ -396,8 +398,10 @@ export function Composer({
               event.preventDefault();
               send();
             }}
-            className="rounded-lg"
-          />
+            className="size-8 rounded-full"
+          >
+            {busy ? <SquareIcon className="size-3.5 fill-current" /> : <ArrowUpIcon className="size-4" />}
+          </PromptInputSubmit>
         </PromptInputFooter>
       </PromptInput>
     </div>

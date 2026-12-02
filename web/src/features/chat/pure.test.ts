@@ -30,13 +30,17 @@ describe("suggestions", () => {
     expect(columnKind("region", "object")).toBe("category");
     expect(columnKind("flag", "bool")).toBe("category");
     expect(columnKind("blob", "complex128")).toBe("other");
+    expect(columnKind("Period", "float64")).toBe("date");
+    expect(columnKind("Inst_sector_code", "int64")).toBe("other");
+    expect(columnKind("Values", "str", 0.94)).toBe("numeric");
+    expect(columnKind("Descriptor", "str", 0)).toBe("category");
   });
 
   it("builds trend, top-N and relationship questions from a profile", () => {
     expect(questionsFor(sales)).toEqual([
-      "What is the trend of revenue over order date?",
-      "Top 10 region by total revenue",
-      "How are revenue and units related?",
+      "How has total revenue changed over time?",
+      "Which region has the highest total revenue?",
+      "Is revenue correlated with units?",
       "Compare average revenue across product",
       "Summarise sales.csv: what stands out?",
     ]);
@@ -61,9 +65,9 @@ describe("suggestions", () => {
     };
     const out = suggestQuestions([sales, claims], 4);
     expect(out).toEqual([
-      "What is the trend of revenue over order date?",
-      "Top 10 branch by total claim amount",
-      "Top 10 region by total revenue",
+      "How has total revenue changed over time?",
+      "Which branch has the highest total claim amount?",
+      "Which region has the highest total revenue?",
       "Summarise claims: what stands out?",
     ]);
     expect(suggestQuestions([sales, sales], 10)).toEqual(questionsFor(sales));

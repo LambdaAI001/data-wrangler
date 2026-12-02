@@ -58,6 +58,14 @@ class ConversationService:
         self._settings = settings
         self._audit = AuditLog(session)
 
+    @property
+    def session(self) -> AsyncSession:
+        return self._session
+
+    @property
+    def repository(self) -> ConversationRepository:
+        return self._conversations
+
     async def create(
         self, workspace: WorkspaceContext, title: str | None, dataset_ids: Sequence[uuid.UUID]
     ) -> ConversationView:

@@ -1,16 +1,18 @@
 """Conversation endpoints, including the streamed agent answer."""
 
 import uuid
+from typing import Annotated, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import Response, StreamingResponse
 
 from app.agent.service import AgentUnavailableError
 from app.api.deps import (
     ConversationServiceDep,
     ConversationUser,
     SettingsDep,
+    StorageDep,
     TurnEventsDep,
     limit_messages,
 )
@@ -24,6 +26,7 @@ from app.schemas.conversations import (
     MessageRead,
 )
 from app.services.conversations import ConversationView
+from app.services.export import ExportService
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -116,6 +119,35 @@ async def replay_turn_events(
     if not await events.exists(str(message_id)):
         raise NotFoundError("These events are no longer available.")
     return _stream(events, message_id, None, settings.sse_heartbeat_s, settings)
+
+
+@router.get(
+    "/{conversation_id}/export",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "text/html": {},
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {},
+            }
+        }
+    },
+)
+async def export_conversation(
+    conversation_id: uuid.UUID,
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+    storage: StorageDep,
+    format: Annotated[Literal["html", "docx"], Query()] = "html",
+) -> Response:
+    """Download the conversation as a report: answers, charts, and the code behind every
+    number. HTML is self-contained (print it to PDF from a browser); docx opens in Word."""
+    exported = await ExportService(service, storage).export(workspace, conversation_id, format)
+    return Response(
+        content=exported.content,
+        media_type=exported.content_type,
+        headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
+    )
 
 
 def _stream(

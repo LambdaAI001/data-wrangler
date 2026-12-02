@@ -324,3 +324,32 @@ async def test_turn_interrupted_by_a_dead_worker_is_reported(live: LiveApp) -> N
     events = [item async for item in live.events.read(str(message.id), block_s=1) if item]
     assert [name for name, _ in events] == ["error", "done"]
     assert events[0][1]["code"] == "interrupted"
+
+
+async def test_conversation_exports_as_html_and_docx(live: LiveApp) -> None:
+    generator = _generator(
+        tool_call("run_python", code=CHART_CODE),
+        answer("Household net worth peaked at **2,616,621**."),
+    )
+    carol = await live.add_user(WorkspaceRole.MEMBER, "carol@example.com")
+    async with live.client(generator) as client:
+        dataset_id = await _upload(client, live)
+        conversation_id = await _conversation(client, [dataset_id])
+        await _ask(client, conversation_id, "What was the peak net worth?")
+        as_html = await client.get(f"/api/v1/conversations/{conversation_id}/export")
+        as_docx = await client.get(
+            f"/api/v1/conversations/{conversation_id}/export", params={"format": "docx"}
+        )
+    async with live.client(None, as_user=carol) as client:
+        not_hers = await client.get(f"/api/v1/conversations/{conversation_id}/export")
+
+    assert as_html.status_code == 200
+    assert as_html.headers["content-type"].startswith("text/html")
+    assert 'filename="what-was-the-peak-net-worth.html"' in as_html.headers["content-disposition"]
+    page = as_html.text
+    assert "<strong>2,616,621</strong>" in page
+    assert "data:image/png;base64," in page  # the chart travels inside the file
+    assert "pd.to_numeric" in page  # and so does the code behind the number
+    assert as_docx.status_code == 200
+    assert as_docx.content[:2] == b"PK"  # a .docx is a zip archive
+    assert not_hers.status_code == 404

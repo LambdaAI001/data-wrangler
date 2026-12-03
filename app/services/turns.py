@@ -20,6 +20,7 @@ from app.agent.events import (
     AnswerDeltaEvent,
     AnswerResetEvent,
     ArtifactEvent,
+    PrivacyEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
@@ -34,6 +35,7 @@ from app.infra.turn_events import TurnEvents
 from app.repositories.artifacts import ArtifactRepository
 from app.repositories.conversations import ConversationRepository
 from app.services.artifacts import ArtifactService
+from app.services.audit import AuditLog
 from app.services.conversations import Turn, TurnLoader
 from app.services.usage import estimate_cost
 
@@ -168,10 +170,13 @@ class TurnRunner:
         """Suggest next questions, save them on the answer and stream them. Best effort."""
         if self._follow_ups is None or not outcome.answer.strip():
             return
+        if self._settings.privacy_enabled and outcome.privacy is None:
+            return  # never send unmasked text to the model
+        vault = outcome.privacy.vault if outcome.privacy else None
         try:
             with anyio.fail_after(self._settings.follow_ups_timeout_s):
                 questions = await self._follow_ups.suggest(
-                    turn.question, outcome.answer, [d.name for d in turn.datasets]
+                    turn.question, outcome.answer, [d.name for d in turn.datasets], vault
                 )
         except Exception as exc:  # noqa: BLE001  (suggestions are optional)
             logger.warning("follow_ups_failed", error=repr(exc))
@@ -212,6 +217,7 @@ class TurnRunner:
                 else None
             ),
             error_message=error[1] if error else None,
+            privacy=outcome.privacy.summary if outcome and outcome.privacy else None,
         )
         try:
             async with self._session_factory() as session:
@@ -220,6 +226,16 @@ class TurnRunner:
                 if outcome is not None:
                     await ArtifactRepository(session).link_to_message(
                         turn.workspace_id, outcome.artifact_ids, message.id
+                    )
+                if message.privacy is not None:
+                    # Evidence that the control ran: counts by type, never values.
+                    AuditLog(session).record(
+                        workspace_id=turn.workspace_id,
+                        actor_id=None,
+                        action="privacy.masked",
+                        resource_type="message",
+                        resource_id=message.id,
+                        details=message.privacy,
                     )
                 await session.commit()
         except Exception:
@@ -285,6 +301,8 @@ class TurnRunner:
                 return "answer_delta", {"text": event.text}
             case AnswerResetEvent():
                 return "answer_reset", {}
+            case PrivacyEvent():
+                return "privacy", {"counts": event.counts, "total": sum(event.counts.values())}
 
 
 def _cost(settings: Settings, outcome: AgentOutcome) -> float | None:

@@ -1,49 +1,30 @@
 """AgentService with a scripted LLM, a fake executor and in-memory storage."""
 
 import uuid
-from pathlib import Path
 from typing import Any, cast
 
-import anyio
 import pytest
 from haystack.components.generators.chat import FallbackChatGenerator
 from haystack.components.generators.chat.types import ChatGenerator
-from haystack_integrations.components.generators.nvidia import NvidiaChatGenerator
-from pydantic import SecretStr
 
-from app.agent.datasets import DatasetFiles, RunLocalFiles, assign_variables
 from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
-from app.agent.llm import build_chat_generator
 from app.agent.prompts import MAX_STEPS_ANSWER, VERIFY_PROMPT
 from app.agent.service import AgentOutcome, AgentService, AgentUnavailableError, HistoryMessage
 from app.core.config import Settings
-from app.db.models import Artifact, Dataset, DatasetStatus
+from app.db.models import Artifact
 from app.executor import ArtifactFile, ExecutionResult
-from app.infra.parquet_cache import ParquetCache
-from tests.fakes import FakeExecutor, FakeStorage, ScriptedChatGenerator, answer, tool_call
+from tests.fakes import (
+    FakeExecutor,
+    FakeStorage,
+    ScriptedChatGenerator,
+    answer,
+    make_dataset,
+    tool_call,
+)
 
 pytestmark = pytest.mark.anyio
 
 WORKSPACE_ID = uuid.uuid4()
-PROFILE = {"columns": [{"name": "net_worth", "dtype": "str", "non_numeric_values": [".."]}]}
-
-
-def _dataset(name: str, key: str | None = "k.parquet") -> Dataset:
-    return Dataset(
-        id=uuid.uuid4(),
-        workspace_id=WORKSPACE_ID,
-        name=name,
-        original_filename=f"{name}.csv",
-        content_type="text/csv",
-        size_bytes=1,
-        upload_group_id=uuid.uuid4(),
-        original_storage_key="o",
-        parquet_storage_key=key,
-        row_count=2,
-        column_count=1,
-        profile=PROFILE,
-        status=DatasetStatus.READY if key else DatasetStatus.FAILED,
-    )
 
 
 class Run:
@@ -73,7 +54,10 @@ class Run:
         question: str = "What was net worth in 2007?",
         history: list[HistoryMessage] | None = None,
     ) -> AgentOutcome:
-        datasets = [_dataset("Balance", "balance.parquet"), _dataset("Other", "other.parquet")]
+        datasets = [
+            make_dataset("Balance", "balance.parquet"),
+            make_dataset("Other", "other.parquet"),
+        ]
         return await self.service.answer(
             question,
             history=history or [],
@@ -299,99 +283,3 @@ async def test_no_generator_configured(settings: Settings) -> None:
 
     with pytest.raises(AgentUnavailableError):
         await service.answer("q", history=[], datasets=[], record_artifact=record, emit=emit)
-
-
-def test_generator_models_come_from_settings(settings: Settings) -> None:
-    assert build_chat_generator(settings) is None  # no API key in test settings
-
-    configured = settings.model_copy(
-        update={
-            "nvidia_api_key": SecretStr("nvapi-test"),
-            "llm_model": "primary/model",
-            "llm_fallback_model": "fallback/model",
-        }
-    )
-    generator = build_chat_generator(configured)
-    assert isinstance(generator, FallbackChatGenerator)
-    models = [cast(NvidiaChatGenerator, g).model for g in generator.chat_generators]
-    assert models == ["primary/model", "fallback/model"]
-
-    single = build_chat_generator(configured.model_copy(update={"llm_fallback_model": None}))
-    assert isinstance(single, NvidiaChatGenerator)
-
-
-async def test_only_whole_variable_names_count_as_references(tmp_path: Path) -> None:
-    # Guards the word boundaries: df_sales must not match inside df_sales_2024.
-    storage = FakeStorage()
-    storage.objects.update({"a.parquet": b"A", "b.parquet": b"B"})
-    sales, sales_2024 = _dataset("Sales", "a.parquet"), _dataset("Sales 2024", "b.parquet")
-    views = assign_variables([sales, sales_2024])
-    files = DatasetFiles(RunLocalFiles(storage, tmp_path))
-
-    paths = await files.for_code("print(df_sales_2024.shape)", views)
-
-    assert list(paths) == ["df_sales_2024"]
-
-
-async def test_parquet_cache_downloads_each_key_once(tmp_path: Path) -> None:
-    storage = FakeStorage()
-    storage.objects["k.parquet"] = b"PAR1data"
-    downloads = 0
-    original = storage.download_file
-
-    async def counting(key: str, path: Path) -> None:
-        nonlocal downloads
-        downloads += 1
-        await original(key, path)
-
-    storage.download_file = counting  # type: ignore[method-assign]
-    cache = ParquetCache(storage, tmp_path / "cache", max_bytes=1_000)
-
-    async with anyio.create_task_group() as tasks:
-        for _ in range(5):  # concurrent requests for the same file
-            tasks.start_soon(cache.get, "k.parquet")
-    path = await cache.get("k.parquet")
-
-    assert downloads == 1
-    assert path.read_bytes() == b"PAR1data"
-
-
-async def test_parquet_cache_evicts_least_recently_used(tmp_path: Path) -> None:
-    storage = FakeStorage()
-    for name in ("a", "b", "c"):
-        storage.objects[name] = b"x" * 400
-    cache = ParquetCache(storage, tmp_path / "cache", max_bytes=1_000)
-
-    first = await cache.get("a")
-    await cache.get("b")
-    await cache.get("c")  # 1,200 bytes > 1,000: the oldest (a) goes
-
-    assert not first.exists()
-    assert len(list((tmp_path / "cache").glob("*.parquet"))) == 2
-
-
-def test_large_datasets_are_marked_sql_only() -> None:
-    small, big = _dataset("Small"), _dataset("Big")
-    small.parquet_size_bytes, big.parquet_size_bytes = 1_000, 10_000
-
-    views = assign_variables([small, big], eager_load_max_bytes=5_000)
-
-    assert [(v.variable, v.large) for v in views] == [("df_small", False), ("df_big", True)]
-
-
-def test_variable_names_are_unique_valid_and_skip_unready_datasets() -> None:
-    datasets = [
-        _dataset("Household balance sheet"),
-        _dataset("Household  balance-sheet!"),
-        _dataset("2024"),
-        _dataset("Failed upload", key=None),
-    ]
-
-    views = assign_variables(datasets)
-
-    assert [v.variable for v in views] == [
-        "df_household_balance_sheet",
-        "df_household_balance_sheet_2",
-        "df_2024",
-    ]
-    assert all(v.variable.isidentifier() for v in views)

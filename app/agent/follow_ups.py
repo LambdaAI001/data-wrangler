@@ -11,6 +11,9 @@ import structlog
 from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage
 
+from app.privacy.guard import PrivacyGuard
+from app.privacy.vault import PrivacyVault
+
 logger = structlog.get_logger(__name__)
 
 MAX_FOLLOW_UPS = 3
@@ -51,15 +54,26 @@ class FollowUpSuggester:
     def __init__(self, generator: ChatGenerator) -> None:
         self._generator = generator
 
-    async def suggest(self, question: str, answer: str, dataset_names: Sequence[str]) -> list[str]:
-        """Up to three follow-up questions; raises on model errors (callers decide)."""
+    async def suggest(
+        self,
+        question: str,
+        answer: str,
+        dataset_names: Sequence[str],
+        vault: PrivacyVault | None = None,
+    ) -> list[str]:
+        """Up to three follow-up questions; raises on model errors (callers decide).
+
+        With ``vault`` (the answer's privacy vault), the question and answer are masked
+        on the way to the model and the suggestions unmasked on the way back.
+        """
         datasets = ", ".join(dataset_names) or "the user's uploaded datasets"
         prompt = (
             f"Datasets: {datasets}\n\n"
             f"User question:\n{question}\n\n"
             f"Assistant answer:\n{answer[:_ANSWER_CHARS]}"
         )
-        result = await self._generator.run_async(  # type: ignore[attr-defined]
+        generator = PrivacyGuard(self._generator, vault) if vault else self._generator
+        result = await generator.run_async(  # type: ignore[attr-defined]
             messages=[ChatMessage.from_system(_SYSTEM), ChatMessage.from_user(prompt)],
             generation_kwargs={"max_tokens": 400, "temperature": 0.4},
         )

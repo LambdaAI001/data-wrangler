@@ -9,8 +9,8 @@ from haystack.components.generators.chat.types import ChatGenerator
 from app.core.config import ModelPrice
 from app.db.models import WorkspaceRole
 from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
-from tests.integration.conftest import LiveApp
-from tests.integration.test_conversations_api import parse_sse
+from tests.integration.chat import parse_sse
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

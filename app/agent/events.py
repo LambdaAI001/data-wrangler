@@ -42,7 +42,21 @@ class AnswerResetEvent:
     """The draft streamed so far is not the final answer; clients clear it."""
 
 
-AgentEvent = ToolCallEvent | ToolResultEvent | ArtifactEvent | AnswerDeltaEvent | AnswerResetEvent
+@dataclass(frozen=True, slots=True)
+class PrivacyEvent:
+    """Personal data masked so far in this answer: distinct values by entity type."""
+
+    counts: dict[str, int]
+
+
+AgentEvent = (
+    ToolCallEvent
+    | ToolResultEvent
+    | ArtifactEvent
+    | AnswerDeltaEvent
+    | AnswerResetEvent
+    | PrivacyEvent
+)
 EmitEvent = Callable[[AgentEvent], Awaitable[None]]
 
 

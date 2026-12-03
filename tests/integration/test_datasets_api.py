@@ -10,7 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.db.models import Dataset, Job, JobStatus
-from tests.integration.conftest import LiveApp
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

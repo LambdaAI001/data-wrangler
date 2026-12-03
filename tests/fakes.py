@@ -231,3 +231,27 @@ class FakeJobs:
 
     def enqueue(self, kind: str, payload: dict[str, Any], *, max_attempts: int) -> None:
         self.enqueued.append((kind, payload, max_attempts))
+
+
+DATASET_PROFILE = {"columns": [{"name": "net_worth", "dtype": "str", "non_numeric_values": [".."]}]}
+
+
+def make_dataset(
+    name: str, key: str | None = "k.parquet", workspace_id: uuid.UUID | None = None
+) -> Dataset:
+    """A ready dataset (failed when ``key`` is None) with a small profile."""
+    return Dataset(
+        id=uuid.uuid4(),
+        workspace_id=workspace_id or uuid.uuid4(),
+        name=name,
+        original_filename=f"{name}.csv",
+        content_type="text/csv",
+        size_bytes=1,
+        upload_group_id=uuid.uuid4(),
+        original_storage_key="o",
+        parquet_storage_key=key,
+        row_count=2,
+        column_count=1,
+        profile=DATASET_PROFILE,
+        status=DatasetStatus.READY if key else DatasetStatus.FAILED,
+    )

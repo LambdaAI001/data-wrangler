@@ -9,7 +9,7 @@ from httpx import AsyncClient
 
 from app.db.models import Artifact, Conversation, User, WorkspaceRole
 from tests.fakes import FakeExecutor, ScriptedChatGenerator
-from tests.integration.conftest import LiveApp
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

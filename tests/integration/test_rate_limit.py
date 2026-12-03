@@ -11,7 +11,7 @@ from redis.asyncio import Redis
 from app.core.config import Settings
 from app.infra.rate_limit import RateLimiter
 from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
-from tests.integration.conftest import LiveApp
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

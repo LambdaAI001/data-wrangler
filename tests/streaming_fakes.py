@@ -7,7 +7,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from haystack import component
-from haystack.dataclasses import ChatMessage, StreamingChunk, ToolCallDelta
+from haystack.dataclasses import ChatMessage, StreamingChunk, ToolCallDelta, ToolCallResult
+from haystack.dataclasses.chat_message import ToolCall
+
+from app.agent.events import (
+    AgentEvent,
+    AnswerDeltaEvent,
+    AnswerResetEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,3 +105,68 @@ class StreamingScriptedGenerator:
 
     def _pieces(self, text: str) -> list[str]:
         return [text[i : i + self._piece] for i in range(0, len(text), self._piece)]
+
+
+# --- helpers for AnswerStream tests -------------------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.events: list[AgentEvent] = []
+
+    async def __call__(self, event: AgentEvent) -> None:
+        self.events.append(event)
+
+
+def text(content: str, model: str = "m") -> StreamingChunk:
+    return StreamingChunk(content=content, index=0, meta={"model": model})
+
+
+def tool_chunk(arguments: str = '{"code": "print(42)"}') -> StreamingChunk:
+    delta = ToolCallDelta(index=0, tool_name="run_python", arguments=arguments, id="c1")
+    return StreamingChunk(content="", index=0, tool_calls=[delta], start=True)
+
+
+def result_chunk() -> StreamingChunk:
+    origin = ToolCall(tool_name="run_python", arguments={}, id="c1")
+    return StreamingChunk(
+        content="",
+        index=0,
+        tool_call_result=ToolCallResult(result="42", origin=origin, error=False),
+    )
+
+
+def kinds(events: list[AgentEvent]) -> list[str]:
+    names = {
+        AnswerDeltaEvent: "delta",
+        AnswerResetEvent: "reset",
+        ToolCallEvent: "tool_call",
+        ToolResultEvent: "tool_result",
+    }
+    return [names.get(type(e), type(e).__name__) for e in events]
+
+
+def deltas(events: list[AgentEvent]) -> list[str]:
+    return [e.text for e in events if isinstance(e, AnswerDeltaEvent)]
+
+
+def drafts(events: list[AgentEvent]) -> list[str]:
+    """The text of each draft: the deltas between resets (the last one is still open)."""
+    out = [""]
+    for event in events:
+        if isinstance(event, AnswerDeltaEvent):
+            out[-1] += event.text
+        elif isinstance(event, AnswerResetEvent):
+            out.append("")
+    return out
+
+
+# --- AnswerStream -------------------------------------------------------------------

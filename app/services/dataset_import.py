@@ -18,6 +18,8 @@ from app.core.errors import AppError
 from app.core.metrics import DATASETS
 from app.db.models import DataConnection, Dataset, DatasetStatus, Job
 from app.infra.storage import ObjectStore
+from app.privacy.detector import PiiDetector
+from app.privacy.scan import scan_if_enabled
 from app.services.audit import AuditLog
 from app.services.connections import ConnectionService
 from app.services.dataset_processing import PARQUET_CONTENT_TYPE
@@ -35,10 +37,13 @@ class DatasetImporter:
         session_factory: async_sessionmaker[AsyncSession],
         storage: ObjectStore,
         settings: Settings,
+        detector: PiiDetector | None = None,
     ) -> None:
+        """``detector`` marks personal-data columns in new profiles (see app.privacy)."""
         self._session_factory = session_factory
         self._storage = storage
         self._settings = settings
+        self._detector = detector
 
     async def handle(self, job: Job) -> None:
         """Query problems (bad SQL, permissions, blocked host) fail the dataset at once;
@@ -83,6 +88,7 @@ class DatasetImporter:
             profile = await anyio.to_thread.run_sync(
                 profile_file, output, self._settings.profile_sample_rows
             )
+            await scan_if_enabled(self._detector, output, profile)
             # A new key per import: cached copies of the old snapshot are never stale.
             key = (
                 f"workspaces/{dataset.workspace_id}/datasets/{dataset.upload_group_id}/"

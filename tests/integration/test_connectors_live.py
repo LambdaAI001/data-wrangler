@@ -17,7 +17,7 @@ import pytest
 from pydantic import SecretStr
 
 from app.connectors.secrets import generate_key
-from tests.integration.conftest import LiveApp
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

@@ -7,8 +7,8 @@ from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage
 
 from tests.fakes import FakeExecutor, answer, tool_call
-from tests.integration.conftest import LiveApp
-from tests.integration.test_conversations_api import _ask, _conversation, parse_sse
+from tests.integration.chat import ask, new_conversation, parse_sse
+from tests.integration.live_app import LiveApp
 from tests.streaming_fakes import FailsMidStream, StreamingScriptedGenerator
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
@@ -34,8 +34,8 @@ async def test_answer_streams_as_deltas_and_replays_them(live: LiveApp) -> None:
     final = "Net worth was NZ$949,278m."
     generator = _generator(narrated, answer(final))
     async with live.client(generator, FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        events = await _ask(client, conversation_id, "Net worth?")
+        conversation_id = await new_conversation(client)
+        events = await ask(client, conversation_id, "Net worth?")
         message_id = events[0][1]["user_message_id"]
         replay = await client.get(
             f"/api/v1/conversations/{conversation_id}/messages/{message_id}/events"
@@ -60,8 +60,8 @@ async def test_answer_streams_as_deltas_and_replays_them(live: LiveApp) -> None:
 async def test_a_draft_is_reset_before_an_error(live: LiveApp) -> None:
     generator = _generator(FailsMidStream("Half", RuntimeError("provider died")))
     async with live.client(generator, FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        events = await _ask(client, conversation_id, "Question?")
+        conversation_id = await new_conversation(client)
+        events = await ask(client, conversation_id, "Question?")
 
     assert [name for name, _ in events] == [
         "message_start",

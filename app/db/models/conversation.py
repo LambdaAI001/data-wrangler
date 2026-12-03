@@ -85,6 +85,9 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     error_message: Mapped[str | None] = mapped_column(Text)
     follow_ups: Mapped[list[str] | None] = mapped_column(JSONB)
     """Suggested next questions, generated after the answer; None when there are none."""
+    privacy: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    """Personal data masked before the model saw it: ``{"counts": {type: n}, "total": n}``.
+    Counts only, never values. None when privacy protection was off."""
 
 
 class MessageFeedback(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):

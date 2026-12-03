@@ -18,7 +18,7 @@ from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage, ChatRole
 
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
-from app.agent.events import EmitEvent
+from app.agent.events import EmitEvent, PrivacyEvent
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
@@ -27,6 +27,9 @@ from app.core.errors import ServiceUnavailableError
 from app.db.models import Dataset
 from app.executor import CodeExecutor
 from app.infra.storage import ObjectStore
+from app.privacy.detector import PiiDetector
+from app.privacy.guard import PrivacyError, privacy_error_in
+from app.privacy.session import PrivacySession
 
 logger = structlog.get_logger(__name__)
 
@@ -55,6 +58,8 @@ class AgentOutcome:
     verified: bool = False
     """True when at least one run_python call succeeded during this turn."""
     reprompted: bool = False
+    privacy: PrivacySession | None = None
+    """The answer's privacy session (masking summary; reused to mask follow-ups)."""
 
 
 class AgentService:
@@ -65,6 +70,7 @@ class AgentService:
         executor: CodeExecutor,
         storage: ObjectStore,
         parquet: ParquetSource | None = None,
+        detector: PiiDetector | None = None,
     ) -> None:
         """``parquet`` is a shared cache (workers); without one each run downloads afresh."""
         self._settings = settings
@@ -72,6 +78,7 @@ class AgentService:
         self._executor = executor
         self._storage = storage
         self._parquet = parquet
+        self._detector = detector
 
     @property
     def available(self) -> bool:
@@ -98,16 +105,18 @@ class AgentService:
 
         async with _temporary_directory() as workdir:
             views = assign_variables(datasets, self._settings.executor_eager_load_max_bytes)
+            source = self._parquet or RunLocalFiles(self._storage, workdir)
+            privacy = await self._privacy(views, source, emit)
             toolbox = AgentToolbox(
                 views,
-                DatasetFiles(self._parquet or RunLocalFiles(self._storage, workdir)),
+                DatasetFiles(source),
                 self._executor,
                 record_artifact,
                 stream.emit,
                 self._settings,
             )
             agent = Agent(
-                chat_generator=self._generator,
+                chat_generator=privacy.guard(self._generator) if privacy else self._generator,
                 tools=toolbox.tools(),
                 system_prompt=SYSTEM_PROMPT,
                 max_agent_steps=self._settings.agent_max_steps,
@@ -127,6 +136,8 @@ class AgentService:
                     agent, [*follow_up, ChatMessage.from_user(VERIFY_PROMPT)], stream
                 )
                 usage = usage + _Usage.of(result)
+            if privacy is not None:
+                await privacy.annotate(toolbox.trace)
 
         last: ChatMessage = result["last_message"]
         if result.get("exit_reason") == _MAX_STEPS:
@@ -144,6 +155,7 @@ class AgentService:
             artifact_ids=toolbox.artifact_ids,
             verified=toolbox.successful_code_runs > 0,
             reprompted=reprompted,
+            privacy=privacy,
         )
         logger.info(
             "agent_answered",
@@ -155,6 +167,26 @@ class AgentService:
             latency_ms=outcome.latency_ms,
         )
         return outcome
+
+    async def _privacy(
+        self, views: Sequence[Any], source: ParquetSource, emit: EmitEvent
+    ) -> PrivacySession | None:
+        """The answer's privacy session; fails closed when protection is unavailable.
+
+        Progress goes straight to ``emit``: unlike tool events, it must not close the
+        answer draft that may be streaming.
+        """
+        if not self._settings.privacy_enabled:
+            return None
+        if self._detector is None:
+            raise PrivacyError("Personal data protection is unavailable, so Bella cannot answer.")
+
+        async def report(counts: dict[str, int]) -> None:
+            await emit(PrivacyEvent(counts=counts))
+
+        session = PrivacySession(self._detector, report)
+        await session.prepare(views, source)
+        return session
 
     async def _run(
         self, agent: Agent, messages: list[ChatMessage], stream: AnswerStream
@@ -169,6 +201,9 @@ class AgentService:
                 },
             )
         except Exception as exc:
+            if (privacy_failure := privacy_error_in(exc)) is not None:
+                logger.error("agent_privacy_failed", error_type=type(exc.__cause__).__name__)
+                raise privacy_failure from exc
             # Provider failures (after retries and fallback) surface here. Details stay in
             # the logs; the client gets a stable, generic error.
             logger.exception("agent_llm_failed", error_type=type(exc).__name__)

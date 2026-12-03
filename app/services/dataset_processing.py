@@ -19,6 +19,8 @@ from app.core.metrics import DATASETS
 from app.db.models import Dataset, DatasetStatus, Job
 from app.infra.storage import ObjectStore
 from app.jobs.worker import PermanentJobError
+from app.privacy.detector import PiiDetector
+from app.privacy.scan import scan_if_enabled
 from app.services.audit import AuditLog
 from app.services.ingestion import (
     IngestionError,
@@ -41,10 +43,13 @@ class DatasetProcessor:
         session_factory: async_sessionmaker[AsyncSession],
         storage: ObjectStore,
         settings: Settings,
+        detector: PiiDetector | None = None,
     ) -> None:
+        """``detector`` marks personal-data columns in new profiles (see app.privacy)."""
         self._session_factory = session_factory
         self._storage = storage
         self._settings = settings
+        self._detector = detector
 
     async def handle(self, job: Job) -> None:
         """Job handler. Unparseable files end as ``failed`` datasets; infrastructure errors
@@ -104,6 +109,7 @@ class DatasetProcessor:
             keys = [f"{prefix}/{table_id}.parquet" for table_id in ids]
             sizes = []
             for table, key in zip(tables, keys, strict=True):
+                await scan_if_enabled(self._detector, table.parquet_path, table.profile)
                 await self._storage.upload_file(key, table.parquet_path, PARQUET_CONTENT_TYPE)
                 sizes.append((await anyio.Path(table.parquet_path).stat()).st_size)
 

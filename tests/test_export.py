@@ -14,15 +14,8 @@ from app.db.models import Artifact
 from app.infra.storage import ObjectStore
 from app.services import export
 from app.services.conversations import ConversationService
-from app.services.export import (
-    CodeStep,
-    ExportService,
-    Report,
-    ReportTurn,
-    render_docx,
-    render_html,
-    render_vegalite_png,
-)
+from app.services.export import ExportService, render_vegalite_png
+from app.services.export_render import CodeStep, Report, ReportTurn, render_docx, render_html
 from tests.fakes import FakeStorage
 
 

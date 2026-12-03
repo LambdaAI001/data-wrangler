@@ -30,6 +30,7 @@ from app.core.config import Settings
 from app.db.models import Artifact, Dataset, DatasetStatus
 from app.executor import ArtifactFile
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
+from app.privacy.detector import build_detector
 from app.services.ingestion import format_of, prepare_tables
 from app.services.usage import estimate_cost
 from tests.evals.cases import CASES, EvalCase
@@ -105,6 +106,8 @@ async def run_case(case: EvalCase, base: Settings, workdir: Path) -> CaseResult:
         build_chat_generator(settings),
         SubprocessExecutor(ExecutorLimits.from_settings(settings)),
         storage,
+        # Evaluate what production runs: privacy masking on.
+        detector=build_detector(settings.privacy_spacy_model, settings.privacy_score_threshold),
     )
     charts: list[ArtifactFile] = []
 

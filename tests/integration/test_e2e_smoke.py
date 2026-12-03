@@ -17,8 +17,8 @@ import pytest
 from pydantic import SecretStr
 
 from app.agent.llm import build_chat_generator
-from tests.integration.conftest import LiveApp
-from tests.integration.test_conversations_api import parse_sse
+from tests.integration.chat import parse_sse
+from tests.integration.live_app import LiveApp
 
 API_KEY = os.environ.get("BELLA_NVIDIA_API_KEY")
 CSV_PATH = os.environ.get("BELLA_E2E_BALANCE_SHEET_CSV")

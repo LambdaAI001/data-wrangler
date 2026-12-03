@@ -31,6 +31,7 @@ from app.infra.storage import create_object_storage
 from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
+from app.privacy.detector import PiiDetector, build_detector
 from app.services.artifacts import ArtifactService
 from app.services.connections import IMPORT_JOB
 from app.services.conversations import TURN_JOB
@@ -39,6 +40,23 @@ from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
 from app.services.turns import TurnRunner
 
 logger = structlog.get_logger(__name__)
+
+
+async def load_detector(settings: Settings) -> PiiDetector | None:
+    """Load Presidio once per worker. On failure answers fail closed (nothing is sent to
+    the model unmasked) rather than the worker refusing to start, so datasets still process."""
+    if not settings.privacy_enabled:
+        logger.warning("privacy_disabled")
+        return None
+    try:
+        detector = await anyio.to_thread.run_sync(
+            build_detector, settings.privacy_spacy_model, settings.privacy_score_threshold
+        )
+    except Exception:
+        logger.exception("privacy_detector_failed", model=settings.privacy_spacy_model)
+        return None
+    logger.info("privacy_detector_ready", model=settings.privacy_spacy_model)
+    return detector
 
 
 @asynccontextmanager
@@ -59,8 +77,9 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
         else:
             stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
 
-        datasets = DatasetProcessor(session_factory, storage, settings)
-        imports = DatasetImporter(session_factory, storage, settings)
+        detector = await load_detector(settings)
+        datasets = DatasetProcessor(session_factory, storage, settings, detector)
+        imports = DatasetImporter(session_factory, storage, settings, detector)
         turns = TurnRunner(
             session_factory,
             AgentService(
@@ -73,6 +92,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
                     Path(settings.worker_cache_dir or Path(tempfile.gettempdir()) / "bella-cache"),
                     settings.worker_cache_max_bytes,
                 ),
+                detector,
             ),
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),

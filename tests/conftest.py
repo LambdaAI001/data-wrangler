@@ -26,6 +26,8 @@ def settings() -> Settings:
         storage_access_key=SecretStr("test-access-key"),
         storage_secret_key=SecretStr("test-secret-key"),
         health_check_timeout_s=0.2,
+        # Privacy masking has its own tests; unit tests of other parts run without it.
+        privacy_enabled=False,
     )
 
 

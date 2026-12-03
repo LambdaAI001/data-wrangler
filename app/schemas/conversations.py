@@ -48,6 +48,10 @@ class MessageRead(BaseModel):
     error_message: str | None
     artifact_ids: list[uuid.UUID] = Field(default_factory=list)
     follow_ups: list[str] | None = None
+    privacy: dict[str, Any] | None = Field(
+        default=None,
+        description="Personal data masked before the model saw it: counts by type, total.",
+    )
     feedback: FeedbackRead | None = Field(
         default=None, description="Your own rating of this answer, if any."
     )

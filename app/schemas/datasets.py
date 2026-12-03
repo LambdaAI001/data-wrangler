@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import DatasetStatus
 
@@ -25,6 +25,10 @@ class DatasetRead(BaseModel):
     row_count: int | None
     column_count: int | None
     error_message: str | None
+    personal_data: list[str] = Field(
+        default_factory=list,
+        description="Personal data types in its columns (masked before reaching the AI model).",
+    )
     created_at: datetime
     updated_at: datetime
 

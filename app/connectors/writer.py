@@ -8,7 +8,8 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from app.services.ingestion import sql_literal, unique_names
+from app.services.ingestion import unique_names
+from app.services.profiling import sql_literal
 
 
 def write_parquet(

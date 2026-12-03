@@ -10,8 +10,8 @@ from sqlalchemy import update
 
 from app.db.models import Artifact, Message, MessageRole, WorkspaceRole
 from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
-from tests.integration.conftest import LiveApp
-from tests.integration.test_conversations_api import CHART_CODE
+from tests.integration.chat import CHART_CODE
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

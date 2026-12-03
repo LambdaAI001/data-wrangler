@@ -55,3 +55,9 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+
+    @property
+    def personal_data(self) -> list[str]:
+        """Personal data types the upload scan found in this dataset's columns."""
+        columns = (self.profile or {}).get("columns") or []
+        return sorted({str(c["pii"]) for c in columns if isinstance(c, dict) and c.get("pii")})

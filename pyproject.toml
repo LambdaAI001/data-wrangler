@@ -9,6 +9,7 @@ dependencies = [
     "altair==6.3.0",
     "asyncpg>=0.32.0",
     "duckdb>=2.0.1",
+    "en-core-web-lg",
     "fastapi>=0.165.0",
     "haystack-ai>=3.5.0",
     "httpx>=0.29.0",
@@ -25,6 +26,7 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.66b3",
     "opentelemetry-sdk>=1.45.3",
     "pandas>=3.1.2",
+    "presidio-analyzer>=2.2.366",
     "psycopg[binary]>=3.3.9",
     "pyarrow>=26.0.1",
     "pydantic-settings>=2.16.3",
@@ -43,6 +45,9 @@ dependencies = [
 [tool.uv]
 package = false
 
+[tool.uv.sources]
+en-core-web-lg = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" }
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
@@ -57,6 +62,7 @@ select = [
 "tests/**" = ["S101", "S105", "S106"]
 # DuckDB SQL built only from escaped identifiers/paths and integers (see module docstring).
 "app/services/ingestion.py" = ["S608"]
+"app/services/profiling.py" = ["S608"]  # identifiers escaped by ident/sql_literal; no user SQL
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

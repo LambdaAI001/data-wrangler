@@ -1,13 +1,11 @@
 """Conversations end to end: real Postgres, MinIO and executor; only the LLM is scripted."""
 
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import cast
 
 import pytest
 from haystack.components.generators.chat.types import ChatGenerator
-from httpx import AsyncClient
 from sqlalchemy import update
 
 from app.agent.service import AgentService
@@ -15,74 +13,23 @@ from app.db.models import Job, Message, MessageRole, WorkspaceRole
 from app.services.artifacts import ArtifactService
 from app.services.turns import TurnRunner
 from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
-from tests.integration.conftest import LiveApp
+from tests.integration.chat import CHART_CODE, ask, new_conversation, parse_sse, scripted, upload
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 
-CSV = b"Year,Household net worth\n2007,949278\n2025,2616621\n2026,..\n"
-CHART_CODE = """\
-values = pd.to_numeric(df_balance['Household net worth'], errors='coerce')
-print(int(values.max()))
-plt.plot(df_balance['Year'], values)
-plt.title('Net worth')"""
-
-
-def _generator(*replies: Any) -> ChatGenerator:
-    return cast(ChatGenerator, ScriptedChatGenerator(list(replies)))
-
-
-def parse_sse(body: str) -> list[tuple[str, dict[str, Any]]]:
-    events = []
-    for block in body.strip().split("\n\n"):
-        lines = [line for line in block.split("\n") if not line.startswith(":")]
-        if not lines:
-            continue
-        name = lines[0].removeprefix("event: ")
-        data = json.loads(lines[1].removeprefix("data: "))
-        events.append((name, data))
-    return events
-
-
-async def _upload(client: AsyncClient, live: LiveApp) -> str:
-    """Upload and process a dataset (processing runs in a worker)."""
-    response = await client.post(
-        "/api/v1/datasets", files={"file": ("balance.csv", CSV, "text/csv")}
-    )
-    assert response.status_code == 202, response.text
-    await live.run_jobs()
-    dataset_id: str = response.json()["datasets"][0]["id"]
-    return dataset_id
-
-
-async def _conversation(client: AsyncClient, dataset_ids: list[str] | None = None) -> str:
-    response = await client.post("/api/v1/conversations", json={"dataset_ids": dataset_ids or []})
-    assert response.status_code == 201, response.text
-    conversation_id: str = response.json()["id"]
-    return conversation_id
-
-
-async def _ask(
-    client: AsyncClient, conversation_id: str, content: str
-) -> list[tuple[str, dict[str, Any]]]:
-    response = await client.post(
-        f"/api/v1/conversations/{conversation_id}/messages", json={"content": content}
-    )
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"].startswith("text/event-stream")
-    return parse_sse(response.text)
-
 
 async def test_full_turn_streams_events_persists_and_serves_chart(live: LiveApp) -> None:
-    generator = _generator(
+    generator = scripted(
         tool_call("list_datasets"),
         tool_call("run_python", code=CHART_CODE),
         answer("Household net worth peaked at **2,616,621**.", model="primary-model"),
     )
     async with live.client(generator) as client:
-        dataset_id = await _upload(client, live)
-        conversation_id = await _conversation(client, [dataset_id])
+        dataset_id = await upload(client, live)
+        conversation_id = await new_conversation(client, [dataset_id])
 
-        events = await _ask(client, conversation_id, "What was the peak net worth?")
+        events = await ask(client, conversation_id, "What was the peak net worth?")
 
         names = [name for name, _ in events]
         assert names == [
@@ -136,9 +83,9 @@ async def test_second_turn_sees_conversation_history(live: LiveApp) -> None:
         ]
     )
     async with live.client(cast(ChatGenerator, scripted), FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        await _ask(client, conversation_id, "First question?")
-        await _ask(client, conversation_id, "Second question?")
+        conversation_id = await new_conversation(client)
+        await ask(client, conversation_id, "First question?")
+        await ask(client, conversation_id, "Second question?")
 
     second_turn_first_call = scripted.calls[2]
     texts = [m.text for m in second_turn_first_call if not m.is_from("system")]
@@ -146,15 +93,15 @@ async def test_second_turn_sees_conversation_history(live: LiveApp) -> None:
 
 
 async def test_llm_failure_streams_error_and_unblocks_the_conversation(live: LiveApp) -> None:
-    generator = _generator(
+    generator = scripted(
         ConnectionError("provider down"),
         tool_call("run_python", code="print(1)"),
         answer("Recovered."),
     )
     async with live.client(generator, FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
+        conversation_id = await new_conversation(client)
 
-        events = await _ask(client, conversation_id, "Question?")
+        events = await ask(client, conversation_id, "Question?")
 
         assert [name for name, _ in events] == ["message_start", "error", "done"]
         error = events[1][1]
@@ -166,13 +113,13 @@ async def test_llm_failure_streams_error_and_unblocks_the_conversation(live: Liv
         assert detail["messages"][1]["error_message"] == error["message"]
 
         # The failed turn does not block the next one, and is left out of the history.
-        retry = await _ask(client, conversation_id, "Question again?")
+        retry = await ask(client, conversation_id, "Question again?")
         assert retry[-2][0] == "answer"
 
 
 async def test_unconfigured_llm_is_rejected_before_saving_anything(live: LiveApp) -> None:
     async with live.client(None) as client:
-        conversation_id = await _conversation(client)
+        conversation_id = await new_conversation(client)
 
         response = await client.post(
             f"/api/v1/conversations/{conversation_id}/messages", json={"content": "Hi"}
@@ -204,8 +151,8 @@ async def _add_pending_user_message(live: LiveApp, conversation_id: str, age: ti
 
 
 async def test_message_while_answer_pending_is_a_conflict(live: LiveApp) -> None:
-    async with live.client(_generator(), FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
+    async with live.client(scripted(), FakeExecutor()) as client:
+        conversation_id = await new_conversation(client)
         await _add_pending_user_message(live, conversation_id, timedelta(seconds=1))
 
         response = await client.post(
@@ -217,13 +164,13 @@ async def test_message_while_answer_pending_is_a_conflict(live: LiveApp) -> None
 
 
 async def test_abandoned_pending_turn_does_not_block_forever(live: LiveApp) -> None:
-    generator = _generator(tool_call("run_python", code="print(1)"), answer("ok"))
+    generator = scripted(tool_call("run_python", code="print(1)"), answer("ok"))
     async with live.client(generator, FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
+        conversation_id = await new_conversation(client)
         stale = timedelta(seconds=live.settings.agent_run_timeout_s + 60)
         await _add_pending_user_message(live, conversation_id, stale)
 
-        events = await _ask(client, conversation_id, "Hello again")
+        events = await ask(client, conversation_id, "Hello again")
 
         assert events[-2][0] == "answer"
 
@@ -234,8 +181,8 @@ async def test_abandoned_pending_turn_does_not_block_forever(live: LiveApp) -> N
     ids=["empty", "blank", "too-long"],
 )
 async def test_invalid_messages_are_rejected(live: LiveApp, content: str, status: int) -> None:
-    async with live.client(_generator(), FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
+    async with live.client(scripted(), FakeExecutor()) as client:
+        conversation_id = await new_conversation(client)
         response = await client.post(
             f"/api/v1/conversations/{conversation_id}/messages", json={"content": content}
         )
@@ -243,7 +190,7 @@ async def test_invalid_messages_are_rejected(live: LiveApp, content: str, status
 
 
 async def test_unknown_conversation_and_datasets_are_not_found(live: LiveApp) -> None:
-    async with live.client(_generator(), FakeExecutor()) as client:
+    async with live.client(scripted(), FakeExecutor()) as client:
         missing = str(uuid.uuid4())
 
         created = await client.post("/api/v1/conversations", json={"dataset_ids": [missing]})
@@ -260,10 +207,10 @@ async def test_unknown_conversation_and_datasets_are_not_found(live: LiveApp) ->
 
 
 async def test_turn_events_can_be_replayed(live: LiveApp) -> None:
-    generator = _generator(tool_call("run_python", code="print(1)"), answer("Replayable."))
+    generator = scripted(tool_call("run_python", code="print(1)"), answer("Replayable."))
     async with live.client(generator, FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        live_events = await _ask(client, conversation_id, "Question?")
+        conversation_id = await new_conversation(client)
+        live_events = await ask(client, conversation_id, "Question?")
         message_id = live_events[0][1]["user_message_id"]
 
         replay = await client.get(
@@ -281,11 +228,11 @@ async def test_turn_events_can_be_replayed(live: LiveApp) -> None:
 
 
 async def test_turn_events_are_private_too(live: LiveApp) -> None:
-    generator = _generator(tool_call("run_python", code="1"), answer("ok"))
+    generator = scripted(tool_call("run_python", code="1"), answer("ok"))
     carol = await live.add_user(WorkspaceRole.MEMBER, "carol@example.com")
     async with live.client(generator, FakeExecutor()) as owner:
-        conversation_id = await _conversation(owner)
-        message_id = (await _ask(owner, conversation_id, "Q?"))[0][1]["user_message_id"]
+        conversation_id = await new_conversation(owner)
+        message_id = (await ask(owner, conversation_id, "Q?"))[0][1]["user_message_id"]
     async with live.client(None, as_user=carol) as client:
         response = await client.get(
             f"/api/v1/conversations/{conversation_id}/messages/{message_id}/events"
@@ -295,7 +242,7 @@ async def test_turn_events_are_private_too(live: LiveApp) -> None:
 
 async def test_turn_interrupted_by_a_dead_worker_is_reported(live: LiveApp) -> None:
     async with live.client(None) as client:
-        conversation_id = await _conversation(client)
+        conversation_id = await new_conversation(client)
     # Simulate a turn whose worker died: the user's message exists, the job was abandoned.
     async with live.session_factory() as session:
         message = Message(
@@ -327,15 +274,15 @@ async def test_turn_interrupted_by_a_dead_worker_is_reported(live: LiveApp) -> N
 
 
 async def test_conversation_exports_as_html_and_docx(live: LiveApp) -> None:
-    generator = _generator(
+    generator = scripted(
         tool_call("run_python", code=CHART_CODE),
         answer("Household net worth peaked at **2,616,621**."),
     )
     carol = await live.add_user(WorkspaceRole.MEMBER, "carol@example.com")
     async with live.client(generator) as client:
-        dataset_id = await _upload(client, live)
-        conversation_id = await _conversation(client, [dataset_id])
-        await _ask(client, conversation_id, "What was the peak net worth?")
+        dataset_id = await upload(client, live)
+        conversation_id = await new_conversation(client, [dataset_id])
+        await ask(client, conversation_id, "What was the peak net worth?")
         as_html = await client.get(f"/api/v1/conversations/{conversation_id}/export")
         as_docx = await client.get(
             f"/api/v1/conversations/{conversation_id}/export", params={"format": "docx"}
@@ -353,88 +300,3 @@ async def test_conversation_exports_as_html_and_docx(live: LiveApp) -> None:
     assert as_docx.status_code == 200
     assert as_docx.content[:2] == b"PK"  # a .docx is a zip archive
     assert not_hers.status_code == 404
-
-
-def _answered(text: str) -> ChatGenerator:
-    """A turn that runs code once, then answers (so no verification follow-up is needed)."""
-    return _generator(tool_call("run_python", code="print(1)"), answer(text))
-
-
-async def test_follow_ups_are_streamed_and_saved(live: LiveApp) -> None:
-    suggestions = _generator(
-        answer(
-            "- Which year grew fastest?\n2. How does 2025 compare with 2007?\nWhat is the trend?"
-        )
-    )
-    async with live.client(
-        _answered("Net worth was highest at the end of the period."),
-        FakeExecutor(),
-        follow_ups=suggestions,
-    ) as client:
-        conversation_id = await _conversation(client)
-
-        events = await _ask(client, conversation_id, "What was net worth in 2007?")
-
-        names = [name for name, _ in events]
-        assert names[-3:] == ["answer", "follow_ups", "done"]
-        follow_ups = events[-2][1]
-        expected = [
-            "Which year grew fastest?",
-            "How does 2025 compare with 2007?",
-            "What is the trend?",
-        ]
-        assert follow_ups == {"message_id": events[-3][1]["message_id"], "questions": expected}
-        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
-        assert detail["messages"][1]["follow_ups"] == expected
-
-
-async def test_failed_follow_ups_do_not_fail_the_turn(live: LiveApp) -> None:
-    broken = _generator(RuntimeError("model down"))
-    async with live.client(_answered("Done."), FakeExecutor(), follow_ups=broken) as client:
-        conversation_id = await _conversation(client)
-
-        events = await _ask(client, conversation_id, "Hello?")
-
-        assert [name for name, _ in events][-2:] == ["answer", "done"]
-        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
-        assert detail["messages"][1]["follow_ups"] is None
-
-
-async def test_answer_feedback_can_be_set_changed_and_cleared(live: LiveApp) -> None:
-    async with live.client(_answered("Done."), FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        events = await _ask(client, conversation_id, "Hello?")
-        message_id = events[-2][1]["message_id"]
-        url = f"/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback"
-
-        assert (await client.put(url, json={"rating": 1})).json() == {"rating": 1, "comment": None}
-        changed = await client.put(url, json={"rating": -1, "comment": "  Wrong year  "})
-        assert changed.json() == {"rating": -1, "comment": "Wrong year"}
-        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
-        user_message, assistant = detail["messages"]
-        assert assistant["feedback"] == {"rating": -1, "comment": "Wrong year"}
-        assert user_message["feedback"] is None
-
-        assert (await client.delete(url)).status_code == 204
-        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
-        assert detail["messages"][1]["feedback"] is None
-
-        # Only answers can be rated, and only 1 or -1.
-        user_url = url.replace(message_id, user_message["id"])
-        assert (await client.put(user_url, json={"rating": 1})).status_code == 404
-        assert (await client.put(url, json={"rating": 5})).status_code == 422
-
-
-async def test_feedback_is_private_to_each_user(live: LiveApp) -> None:
-    admin = await live.add_user(WorkspaceRole.ADMIN, "admin@example.com")
-    async with live.client(_answered("Done."), FakeExecutor()) as client:
-        conversation_id = await _conversation(client)
-        events = await _ask(client, conversation_id, "Hello?")
-        message_id = events[-2][1]["message_id"]
-        url = f"/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback"
-        await client.put(url, json={"rating": 1})
-
-    # An admin can read the conversation but sees only their own (absent) rating.
-    async with live.client(None, as_user=admin) as admin_client:
-        detail = (await admin_client.get(f"/api/v1/conversations/{conversation_id}")).json()
-        assert detail["messages"][1]["feedback"] is None

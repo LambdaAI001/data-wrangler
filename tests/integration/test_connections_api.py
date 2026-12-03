@@ -13,7 +13,8 @@ from sqlalchemy.pool import NullPool
 
 from app.connectors.secrets import generate_key
 from app.db.models import Dataset, WorkspaceRole
-from tests.integration.conftest import TEST_DATABASE_URL, LiveApp
+from tests.integration.conftest import TEST_DATABASE_URL
+from tests.integration.live_app import LiveApp
 
 pytestmark = [pytest.mark.integration, pytest.mark.anyio]
 

@@ -25,7 +25,7 @@ def test_unpriced_models_have_no_cost(settings: Settings) -> None:
 def test_prices_parse_from_json_settings(settings: Settings, monkeypatch: object) -> None:
     parsed = Settings.model_validate(
         {
-            **settings.model_dump(),
+            **settings.model_dump(exclude_unset=True),
             "llm_prices": {"a/b": {"input_per_million": 1.5, "output_per_million": 3}},
         }
     )

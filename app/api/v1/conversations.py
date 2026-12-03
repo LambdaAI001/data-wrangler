@@ -174,7 +174,7 @@ async def post_message(
 ) -> StreamingResponse:
     # Checks and saving happen before streaming starts, so their failures are ordinary
     # JSON errors with proper status codes.
-    if settings.nvidia_api_key is None:
+    if not settings.llm_configured:
         raise AgentUnavailableError("The language model is not configured.")
     request_id = structlog.contextvars.get_contextvars().get("request_id")
     message_id = await service.start_turn(workspace, conversation_id, payload.content, request_id)

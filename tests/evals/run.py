@@ -1,6 +1,6 @@
 """Run the evaluation suite against the real LLM. Spends tokens.
 
-    BELLA_NVIDIA_API_KEY=... uv run python -m tests.evals.run [--case ID ...] [--out DIR]
+    uv run python -m tests.evals.run [--case ID ...] [--out DIR]
 
 Uses the real agent, ingestion and code executor, with in-memory storage: no database
 or other services are needed. Writes ``report.json`` and ``report.md`` to ``--out`` and
@@ -189,8 +189,11 @@ async def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     settings = eval_settings()
-    if settings.nvidia_api_key is None:
-        print("BELLA_NVIDIA_API_KEY is not set; evals need the real model.", file=sys.stderr)
+    if not settings.llm_configured:
+        missing = ", ".join(
+            f"BELLA_{n.upper()}" for n in settings.missing_credentials(settings.llm_provider)
+        )
+        print(f"{missing} not set; evals need the real model.", file=sys.stderr)
         return 2
     cases = [c for c in CASES if not args.case or c.id in args.case]
     limit = asyncio.Semaphore(args.concurrency)

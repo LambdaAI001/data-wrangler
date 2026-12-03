@@ -1,41 +1,17 @@
-"""Dataset plumbing for the agent (variables, lazy files, the Parquet cache) and the LLM
-client factory."""
+"""Dataset plumbing for the agent: variables, lazy files and the Parquet cache.
+
+(The LLM client factory is covered in test_llm_providers.py.)"""
 
 from pathlib import Path
-from typing import cast
 
 import anyio
 import pytest
-from haystack.components.generators.chat import FallbackChatGenerator
-from haystack_integrations.components.generators.nvidia import NvidiaChatGenerator
-from pydantic import SecretStr
 
 from app.agent.datasets import DatasetFiles, RunLocalFiles, assign_variables
-from app.agent.llm import build_chat_generator
-from app.core.config import Settings
 from app.infra.parquet_cache import ParquetCache
 from tests.fakes import FakeStorage, make_dataset
 
 pytestmark = pytest.mark.anyio
-
-
-def test_generator_models_come_from_settings(settings: Settings) -> None:
-    assert build_chat_generator(settings) is None  # no API key in test settings
-
-    configured = settings.model_copy(
-        update={
-            "nvidia_api_key": SecretStr("nvapi-test"),
-            "llm_model": "primary/model",
-            "llm_fallback_model": "fallback/model",
-        }
-    )
-    generator = build_chat_generator(configured)
-    assert isinstance(generator, FallbackChatGenerator)
-    models = [cast(NvidiaChatGenerator, g).model for g in generator.chat_generators]
-    assert models == ["primary/model", "fallback/model"]
-
-    single = build_chat_generator(configured.model_copy(update={"llm_fallback_model": None}))
-    assert isinstance(single, NvidiaChatGenerator)
 
 
 async def test_only_whole_variable_names_count_as_references(tmp_path: Path) -> None:

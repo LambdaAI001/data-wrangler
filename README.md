@@ -2,7 +2,7 @@
 
 Bella is a data analysis agent served as a FastAPI application. Users upload datasets
 (CSV, Excel, JSON, Parquet) and ask questions in plain English. A Haystack agent, powered
-by an LLM on NVIDIA NIM, explores the data, writes and runs pandas code, fixes its own
+by a language model (NVIDIA NIM, OpenAI, Azure OpenAI, Gemini or Anthropic), explores the data, writes and runs pandas code, fixes its own
 errors, creates charts, and answers in markdown.
 
 Core principle: **no number without code**. Every figure in an answer must come from code
@@ -13,13 +13,14 @@ once to verify its answer with the code tool.
 
 - Python 3.12 and [uv](https://docs.astral.sh/uv/) 0.13+
 - Docker with Docker Compose
-- An NVIDIA NIM API key (only needed to ask questions)
+- An API key for at least one model provider (only needed to ask questions): NVIDIA NIM,
+  OpenAI, Azure OpenAI, Google Gemini or Anthropic
 - Node.js 26 (only to work on the web app outside Docker)
 
 ## Setup
 
 ```bash
-cp .env.example .env          # then set BELLA_NVIDIA_API_KEY
+cp .env.example .env          # then set a provider and its key (see "Language models")
 uv sync --locked
 ```
 
@@ -111,6 +112,23 @@ itself; it works on the imported copy.
   (`sa` / `Bella-test-1`). Allow them with
   `BELLA_CONNECTION_ALLOWED_HOSTS=["mysql", "sqlserver"]`.
 
+### Language models
+
+Bella runs on any of five providers, chosen per job in `.env` (see `.env.example`):
+`nvidia`, `openai`, `azure_openai`, `gemini` and `anthropic`.
+
+- **Jobs:** the main job answers questions (`BELLA_LLM_PROVIDER`, `BELLA_LLM_MODEL`); the
+  fallback takes over when it fails, on any provider (`BELLA_LLM_FALLBACK_PROVIDER`,
+  `BELLA_LLM_FALLBACK_MODEL`); follow-up suggestions default to the main job
+  (`BELLA_LLM_FOLLOW_UPS_PROVIDER`, `BELLA_LLM_FOLLOW_UPS_MODEL`).
+- **Credentials** are per provider: `BELLA_NVIDIA_API_KEY`, `BELLA_OPENAI_API_KEY`,
+  `BELLA_AZURE_OPENAI_API_KEY` with `BELLA_AZURE_OPENAI_ENDPOINT` (models are deployment
+  names), `BELLA_GEMINI_API_KEY`, `BELLA_ANTHROPIC_API_KEY`. A job you set whose provider
+  has no credentials stops the app at start-up, naming the missing variables.
+- **One behaviour everywhere:** generation settings are translated per provider (Gemini's
+  `max_output_tokens`, OpenAI's `max_completion_tokens`), token usage is read the same
+  way for budgets and costs, and privacy masking applies to every provider.
+
 ### Personal data protection
 
 Everything sent to the language model is masked first with
@@ -192,7 +210,7 @@ must appear (in any reasonable format), required and forbidden phrases are check
 the answer must be verified by code.
 
 ```bash
-BELLA_NVIDIA_API_KEY=... uv run python -m tests.evals.run          # all cases
+uv run python -m tests.evals.run          # all cases (uses the configured provider)
 uv run python -m tests.evals.run --case latin1-city-names           # one case
 ```
 
@@ -209,7 +227,7 @@ app/
   services/       business logic: datasets, ingestion, conversations, turns, workspaces,
                   identity, audit, artifacts
   repositories/   all SQL; every query is scoped to a workspace
-  agent/          Haystack Agent, tools, prompts, LLM factory (primary + fallback model)
+  agent/          Haystack Agent, tools, prompts; llm/ builds each job's model per provider
   executor/       CodeExecutor interface; subprocess (dev) and sandbox client
   sandbox/        the sandbox service's server
   jobs/           Postgres job queue and the worker loop (entry point: app/worker.py)

@@ -4,8 +4,12 @@ from enum import StrEnum
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import SettingsConfigDict
+
+from app.core.llm_settings import LLMSettings, ModelPrice, Provider
+
+__all__ = ["Environment", "ModelPrice", "Provider", "Settings", "get_settings"]
 
 
 class Environment(StrEnum):
@@ -18,14 +22,7 @@ class Environment(StrEnum):
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 
-class ModelPrice(BaseModel):
-    """USD per million tokens. Set from your provider's price list."""
-
-    input_per_million: float = Field(ge=0)
-    output_per_million: float = Field(ge=0)
-
-
-class Settings(BaseSettings):
+class Settings(LLMSettings):
     model_config = SettingsConfigDict(
         env_prefix="BELLA_",
         env_file=".env",
@@ -136,21 +133,6 @@ class Settings(BaseSettings):
     auth_leeway_s: int = Field(default=30, ge=0)
     auth_jwks_cache_s: int = Field(default=300, ge=10)
 
-    # LLM provider: NVIDIA NIM (OpenAI-compatible API)
-    nvidia_api_key: SecretStr | None = None
-    llm_base_url: str = "https://integrate.api.nvidia.com/v1"
-    llm_model: str = "poolside/laguna-xs-2.1"
-    llm_fallback_model: str | None = "minimaxai/minimax-m3.1-flash"
-    llm_temperature: float = Field(default=0.1, ge=0, le=2)
-    llm_max_tokens: int = Field(default=4096, ge=1)
-    llm_timeout_s: float = Field(default=120.0, gt=0)
-    llm_max_retries: int = Field(default=2, ge=0)
-
-    llm_prices: dict[str, ModelPrice] = Field(default_factory=dict)
-    """Per-model prices for cost estimates, e.g. BELLA_LLM_PRICES='{"model/name":
-    {"input_per_million": 2.0, "output_per_million": 6.0}}'. Unpriced models report no
-    cost rather than a guessed one."""
-
     # Agent
     agent_max_steps: int = Field(default=20, ge=1)
     agent_history_messages: int = Field(default=20, ge=0)
@@ -171,14 +153,6 @@ class Settings(BaseSettings):
     turn_queue_timeout_s: float = Field(default=300.0, gt=0)
     """How long a streaming client waits for a worker to start its turn."""
     turn_events_retention_s: int = Field(default=3600, gt=0)
-
-    @field_validator("nvidia_api_key", mode="after")
-    @classmethod
-    def _blank_key_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
-        # `BELLA_NVIDIA_API_KEY=` (as in .env.example) must read as "not configured".
-        if value is None or not value.get_secret_value().strip():
-            return None
-        return value
 
     @model_validator(mode="after")
     def _sandbox_needs_token(self) -> "Settings":

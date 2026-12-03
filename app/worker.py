@@ -14,9 +14,10 @@ from pathlib import Path
 import anyio
 import httpx
 import structlog
+from haystack.components.generators.chat.types import ChatGenerator
 
 from app.agent.follow_ups import FollowUpSuggester
-from app.agent.llm import build_chat_generator
+from app.agent.llm import build_chat_generator, build_follow_ups_generator
 from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -59,6 +60,19 @@ async def load_detector(settings: Settings) -> PiiDetector | None:
     return detector
 
 
+def _follow_up_suggester(
+    main: ChatGenerator | None, settings: Settings, stack: AsyncExitStack
+) -> FollowUpSuggester | None:
+    """The follow-ups job's own model when one is configured, else the main generator."""
+    if main is None:
+        return None
+    own = build_follow_ups_generator(settings)
+    if own is None:
+        return FollowUpSuggester(main)
+    stack.push_async_callback(own.close_async)  # type: ignore[attr-defined]
+    return FollowUpSuggester(own)
+
+
 @asynccontextmanager
 async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
     """The worker with every job handler wired to real resources."""
@@ -73,7 +87,11 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
         http = await stack.enter_async_context(httpx.AsyncClient(timeout=30))
         generator = build_chat_generator(settings)
         if generator is None:
-            logger.warning("llm_not_configured", hint="set BELLA_NVIDIA_API_KEY")
+            logger.warning(
+                "llm_not_configured",
+                provider=settings.llm_provider.value,
+                missing=settings.missing_credentials(settings.llm_provider),
+            )
         else:
             stack.push_async_callback(generator.close_async)  # type: ignore[attr-defined]
 
@@ -97,7 +115,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),
             settings,
-            FollowUpSuggester(generator) if generator is not None else None,
+            _follow_up_suggester(generator, settings, stack),
         )
         yield Worker(
             JobQueue(session_factory),

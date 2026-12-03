@@ -202,6 +202,8 @@ test("one real chat question streams an answer with an interactive chart", async
   // Not a static image, and labelled from the chart title rather than Vega's generic text.
   await expect(page.locator("figure img")).toHaveCount(0);
   await expect(page.locator(".vega-embed").first()).not.toHaveAttribute("aria-label", "Vega visualization");
+  // 4. Follow-up suggestions arrive after the answer; wait so the next test finds them saved.
+  await expect(page.getByRole("region", { name: "Related questions" }).last()).toBeVisible({ timeout: 90_000 });
 });
 
 /** Re-opens the saved answer (no model call): timeline code, chart, results panel. */

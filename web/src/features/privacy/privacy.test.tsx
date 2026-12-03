@@ -2,11 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import type { PrivacyPolicy } from "@/api/types";
+import type { MaskedValue, PrivacyPolicy, PrivacySummary } from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { configureClient } from "@/api/client";
 import { applyEvent, newLiveTurn } from "@/features/chat/turn";
 
+import { methodLabel } from "./MaskedValuesTable";
 import { ModelViewSwitch } from "./ModelView";
+import { PrivacyProvider } from "./PrivacyContext";
 import { PersonalDataNotice } from "./PersonalData";
 import { entityLabel, splitPlaceholders, valuesLabel } from "./policy";
 import { PrivacyStep } from "./PrivacyStep";
@@ -56,10 +59,11 @@ describe("privacy helpers", () => {
 });
 
 describe("privacy components", () => {
-  it("shows the masked counts by type when the step is expanded", () => {
+  it("shows the masked counts by type for an answer without value details", () => {
     wrap(<PrivacyStep summary={{ counts: { PERSON: 3 }, total: 3 }} />);
     fireEvent.click(screen.getByRole("button", { name: /Protected personal data/ }));
-    expect(screen.getByRole("list", { name: "Masked values by type" })).toHaveTextContent("Names3");
+    expect(screen.getByRole("group", { name: "Masked values by type" })).toHaveTextContent("Names3");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("switches between the user's view and what the AI saw", () => {
@@ -94,5 +98,80 @@ describe("privacy components", () => {
     );
     expect(screen.getByText(/1 column holds personal data/)).toBeInTheDocument();
     expect(screen.getByText(/\(insured\)/)).toBeInTheDocument();
+  });
+});
+
+const JANE: MaskedValue = {
+  token: "<PERSON_1>",
+  value: "Ja•• Wa•••••",
+  entity: "PERSON",
+  method: "column",
+  detail: "claims.insured_name",
+  score: 1,
+};
+const PHONE: MaskedValue = { token: "<PHONE_NUMBER_1>", value: "+254 ••• ••• 678", entity: "PHONE_NUMBER", method: "pattern", detail: null, score: 0.4 };
+const SUMMARY: PrivacySummary = {
+  counts: { PERSON: 1, PHONE_NUMBER: 1 },
+  total: 2,
+  values: [JANE, PHONE],
+  truncated: false,
+  question_seen: "What did <PERSON_1> claim?",
+  revealed: false,
+};
+
+describe("masked values", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    configureClient({ getToken: async () => "tok", getWorkspaceId: () => "ws" });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function renderStep() {
+    wrap(
+      <PrivacyProvider summary={SUMMARY} conversationId="c1" messageId="m1">
+        <PrivacyStep summary={SUMMARY} />
+      </PrivacyProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Protected personal data/ }));
+  }
+
+  it("lists each value partly hidden, with what the AI saw and how it was found", () => {
+    renderStep();
+    const table = screen.getByRole("table");
+    expect(table).toHaveTextContent("Ja•• Wa•••••");
+    expect(table).toHaveTextContent("<PERSON_1>");
+    expect(table).toHaveTextContent("Column scan · claims.insured_name");
+    expect(table).toHaveTextContent("40%");
+    expect(screen.getByText(/Your question, as the AI received it/)).toBeInTheDocument();
+  });
+
+  it("filters by type", () => {
+    renderStep();
+    fireEvent.click(screen.getByRole("button", { name: /^Phone/ }));
+    expect(screen.getByRole("table")).not.toHaveTextContent("<PERSON_1>");
+    expect(screen.getByRole("table")).toHaveTextContent("<PHONE_NUMBER_1>");
+  });
+
+  it("reveals the full values on request, and hides them again", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ values: [{ ...JANE, value: "Jane Wanjiru" }, PHONE] }), {
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    renderStep();
+    fireEvent.click(screen.getByRole("button", { name: /Reveal values/ }));
+    expect(await screen.findByText("Jane Wanjiru")).toBeInTheDocument();
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/privacy\/conversations\/c1\/messages\/m1\/reveal$/);
+    fireEvent.click(screen.getByRole("button", { name: /Hide values/ }));
+    expect(screen.queryByText("Jane Wanjiru")).not.toBeInTheDocument();
+  });
+
+  it("names how each value was found", () => {
+    expect(methodLabel({ method: "name_recognition", detail: null })).toBe("Name recognition");
+    expect(methodLabel({ method: "pattern", detail: null })).toBe("Pattern match");
   });
 });

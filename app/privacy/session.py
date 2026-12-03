@@ -9,6 +9,7 @@ from haystack.components.generators.chat.types import ChatGenerator
 from app.privacy.detector import PiiDetector
 from app.privacy.guard import PrivacyGuard
 from app.privacy.known_values import DatasetLike, ParquetSource, known_values
+from app.privacy.report import build_record
 from app.privacy.vault import PrivacyVault
 
 OnMasked = Callable[[dict[str, int]], Awaitable[None]]
@@ -19,6 +20,7 @@ class PrivacySession:
         self.vault = PrivacyVault(detector)
         self._on_masked = on_masked
         self._reported = 0
+        self._question = ""
 
     async def prepare(self, datasets: Sequence[DatasetLike], source: ParquetSource) -> None:
         """Load the values of the datasets' personal-data columns for exact masking."""
@@ -27,8 +29,10 @@ class PrivacySession:
     def guard(self, generator: ChatGenerator) -> PrivacyGuard:
         return PrivacyGuard(generator, self.vault, notify=self._report)
 
-    async def annotate(self, trace: list[dict[str, Any]]) -> None:
-        """Add ``model_output``: each tool output as the model saw it (when it differs)."""
+    async def annotate(self, trace: list[dict[str, Any]], question: str) -> None:
+        """Add ``model_output`` (each tool output as the model saw it, when it differs) and
+        note the question for the record."""
+        self._question = question
 
         def run() -> None:
             for entry in trace:
@@ -42,8 +46,8 @@ class PrivacySession:
 
     @property
     def summary(self) -> dict[str, Any]:
-        """Stored on the answer and in the audit log: counts only, never values."""
-        return {"counts": self.vault.counts, "total": self.vault.total}
+        """The privacy record saved with the answer (see report.py)."""
+        return build_record(self.vault, self._question)
 
     async def _report(self) -> None:
         if self.vault.total != self._reported:

@@ -2,9 +2,11 @@
 import { EyeIcon, ShieldCheckIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import { splitPlaceholders } from "./policy";
+import { usePrivacyValues } from "./PrivacyContext";
 
 type View = "user" | "model";
 
@@ -62,6 +64,36 @@ function ViewTab({
   );
 }
 
+/** Text with each placeholder highlighted; hover or focus one to see what it stands for. */
+export function HighlightedPlaceholders({ text }: { text: string }) {
+  const shared = usePrivacyValues();
+  return (
+    <>
+      {splitPlaceholders(text).map((part, index) => {
+        if (!part.placeholder) return <span key={index}>{part.text}</span>;
+        const value = shared?.byToken.get(part.text);
+        const mark = (
+          <mark
+            tabIndex={value ? 0 : undefined}
+            className="rounded bg-emerald-600/15 px-0.5 text-emerald-900 outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-emerald-400/20 dark:text-emerald-200"
+          >
+            {part.text}
+          </mark>
+        );
+        if (!value) return <span key={index}>{mark}</span>;
+        return (
+          <Tooltip key={index}>
+            <TooltipTrigger asChild>{mark}</TooltipTrigger>
+            <TooltipContent>
+              {part.text} = <span className="font-medium">{value}</span>
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </>
+  );
+}
+
 /** The masked output, with each placeholder highlighted. */
 export function MaskedOutput({ text }: { text: string }) {
   return (
@@ -69,18 +101,7 @@ export function MaskedOutput({ text }: { text: string }) {
       aria-label="Output as the AI model saw it"
       className="max-h-72 overflow-auto rounded-md border border-emerald-600/20 bg-emerald-50/40 px-3 py-2 font-mono text-xs break-words whitespace-pre-wrap dark:border-emerald-400/20 dark:bg-emerald-400/5"
     >
-      {splitPlaceholders(text).map((part, index) =>
-        part.placeholder ? (
-          <mark
-            key={index}
-            className="rounded bg-emerald-600/15 px-0.5 text-emerald-900 dark:bg-emerald-400/20 dark:text-emerald-200"
-          >
-            {part.text}
-          </mark>
-        ) : (
-          <span key={index}>{part.text}</span>
-        ),
-      )}
+      <HighlightedPlaceholders text={text} />
     </pre>
   );
 }

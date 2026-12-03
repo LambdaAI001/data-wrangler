@@ -66,7 +66,31 @@ async def test_model_sees_placeholders_while_the_user_sees_real_values(live: Liv
 
         detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
         saved = detail["messages"][1]
-        assert saved["privacy"] == {
+        privacy = saved["privacy"]
+        assert privacy["counts"] == {"PERSON": 3, "PHONE_NUMBER": 3, "POLICY_NUMBER": 3}
+        assert privacy["total"] == 9
+        assert privacy["question_seen"] == "How much did <PERSON_1> claim?"
+        # Values come back partly hidden, with how each was found.
+        jane = privacy["values"][0]
+        assert jane["token"] == "<PERSON_1>"
+        assert jane["value"] == "Ja•• Wa•••••"
+        assert (jane["method"], jane["detail"]) == ("column", "claims.name")
+        assert privacy["revealed"] is False
+        assert "Jane Wanjiru" not in str(privacy)
+
+        # Revealing returns the full values, and is audited (counts only, never values).
+        message_id = saved["id"]
+        reveal = await client.post(
+            f"/api/v1/privacy/conversations/{conversation_id}/messages/{message_id}/reveal"
+        )
+        assert reveal.status_code == 200
+        revealed = {v["token"]: v["value"] for v in reveal.json()["values"]}
+        assert revealed["<PERSON_1>"] == "Jane Wanjiru"
+        audit_url = f"/api/v1/workspaces/{live.workspace_id}/audit-events?limit=50"
+        audit = (await client.get(audit_url)).json()
+        actions = {e["action"]: e["details"] for e in audit}
+        assert actions["privacy.revealed"] == {"values": 9}
+        assert actions["privacy.masked"] == {
             "counts": {"PERSON": 3, "PHONE_NUMBER": 3, "POLICY_NUMBER": 3},
             "total": 9,
         }

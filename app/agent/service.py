@@ -138,7 +138,7 @@ class AgentService:
                 )
                 usage = usage + TokenUsage.of_agent_result(result)
             if privacy is not None:
-                await privacy.annotate(toolbox.trace)
+                await privacy.annotate(toolbox.trace, question)
 
         last: ChatMessage = result["last_message"]
         if result.get("exit_reason") == _MAX_STEPS:

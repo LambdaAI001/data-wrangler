@@ -13,6 +13,7 @@ import anyio
 import duckdb
 
 from app.privacy.columns import entity_from_name
+from app.privacy.vault import KnownValue
 
 MAX_VALUES_PER_COLUMN = 5_000
 
@@ -22,6 +23,9 @@ class ParquetSource(Protocol):
 
 
 class DatasetLike(Protocol):
+    @property
+    def name(self) -> str: ...
+
     @property
     def profile(self) -> dict[str, Any]: ...
 
@@ -41,17 +45,19 @@ def pii_columns(profile: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-async def known_values(datasets: Sequence[DatasetLike], source: ParquetSource) -> dict[str, str]:
-    """Value -> entity type across the datasets' personal-data columns."""
-    values: dict[str, str] = {}
+async def known_values(
+    datasets: Sequence[DatasetLike], source: ParquetSource
+) -> dict[str, KnownValue]:
+    """Value -> its entity type and source column, across personal-data columns."""
+    values: dict[str, KnownValue] = {}
     for dataset in datasets:
         columns = pii_columns(dataset.profile)
         if not columns:
             continue
         path = await source.get(dataset.parquet_key)
         found = await anyio.to_thread.run_sync(_distinct_values, path, columns)
-        for value, entity in found.items():
-            values.setdefault(value, entity)
+        for value, (entity, column) in found.items():
+            values.setdefault(value, KnownValue(entity, f"{dataset.name}.{column}"))
     return values
 
 
@@ -67,10 +73,11 @@ def distinct_values(
     return [str(value) for (value,) in con.execute(query, [str(path)]).fetchall()]
 
 
-def _distinct_values(path: Path, columns: dict[str, str]) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _distinct_values(path: Path, columns: dict[str, str]) -> dict[str, tuple[str, str]]:
+    """Value -> (entity type, column name)."""
+    out: dict[str, tuple[str, str]] = {}
     with duckdb.connect() as con:
         for column, entity in columns.items():
             for value in distinct_values(con, path, column, MAX_VALUES_PER_COLUMN):
-                out.setdefault(value, entity)
+                out.setdefault(value, (entity, column))
     return out

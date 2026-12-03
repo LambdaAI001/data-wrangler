@@ -90,6 +90,24 @@ export interface ToolCall {
 export interface PrivacySummary {
   counts: Record<string, number>;
   total: number;
+  /** Each masked value (partly hidden unless revealed). Absent while an answer is live. */
+  values?: MaskedValue[];
+  /** More values were masked than are listed. */
+  truncated?: boolean;
+  /** The question as the AI model received it. */
+  question_seen?: string;
+  revealed?: boolean;
+}
+
+export interface MaskedValue {
+  token: string;
+  value: string;
+  entity: string;
+  /** "column" (from a personal-data column), "name_recognition" or "pattern". */
+  method: string;
+  /** For "column": dataset.column. */
+  detail: string | null;
+  score: number;
 }
 
 export interface MaskedEntity {

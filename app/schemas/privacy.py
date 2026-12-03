@@ -16,6 +16,21 @@ class PrivacyPolicy(BaseModel):
     not_masked: list[str]
 
 
+class MaskedValueRead(BaseModel):
+    token: str
+    value: str
+    entity: str
+    method: str
+    detail: str | None
+    score: float
+
+
+class RevealedValues(BaseModel):
+    """The full values masked in one answer (shown on request; each reveal is audited)."""
+
+    values: list[MaskedValueRead]
+
+
 class PrivacyStats(BaseModel):
     days: int
     answers_protected: int

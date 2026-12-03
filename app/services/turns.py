@@ -31,6 +31,7 @@ from app.core.metrics import LLM_COST, LLM_TOKENS, TURN_DURATION, TURNS
 from app.db.models import Artifact, Job, Message, MessageRole
 from app.executor import ArtifactFile
 from app.infra.turn_events import TurnEvents
+from app.privacy.report import audit_details
 from app.repositories.artifacts import ArtifactRepository
 from app.repositories.conversations import ConversationRepository
 from app.services.artifacts import ArtifactService
@@ -210,7 +211,7 @@ class TurnRunner:
                         action="privacy.masked",
                         resource_type="message",
                         resource_id=message.id,
-                        details=message.privacy,
+                        details=audit_details(message.privacy),
                     )
                 await session.commit()
         except Exception:

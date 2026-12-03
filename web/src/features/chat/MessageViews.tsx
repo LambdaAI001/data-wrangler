@@ -4,6 +4,7 @@ import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
 import type { Message as ApiMessage, Feedback, PrivacySummary } from "@/api/types";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
+import { PrivacyProvider } from "@/features/privacy/PrivacyContext";
 import { cn } from "@/lib/utils";
 
 import { RelatedQuestions, SourcesRow, type SourceDataset } from "./AnswerExtras";
@@ -98,55 +99,57 @@ export function AssistantTurn(props: AssistantTurnProps) {
   const answered = !live && !streaming && !error && Boolean(content);
 
   return (
-    <Message from="assistant" className="max-w-full flex-row items-start gap-3">
-      <BellaAvatar className="mt-0.5" />
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        <span className="sr-only">Bella said:</span>
-        <StepTimeline
-          entries={entries}
-          artifacts={artifacts}
-          live={live}
-          elapsedMs={props.elapsedMs}
-          onOpen={(callId, tab) => open(tab, { callId })}
-          privacy={props.privacy}
-        />
-        <SourcesRow datasets={props.sources ?? []} />
-        {error ? (
-          <ErrorNotice error={error} onRetry={onRewrite} />
-        ) : content ? (
-          <MessageContent className="w-full text-[0.95rem] leading-relaxed">
-            <div aria-hidden={streaming || undefined} aria-busy={streaming || undefined}>
-              <MessageResponse isAnimating={streaming} parseIncompleteMarkdown={streaming}>
-                {content}
-              </MessageResponse>
-            </div>
-          </MessageContent>
-        ) : null}
-        {artifacts.length > 0 && (
-          <div className={cn("grid gap-3", artifacts.length > 1 && "sm:grid-cols-2")}>
-            {artifacts.map((a) => (
-              <ArtifactViewer key={a.id} artifactId={a.id} onOpen={() => open("chart", { artifactId: a.id })} />
-            ))}
-          </div>
-        )}
-        {/* The thinking indicator goes last, below any charts already made. */}
-        {!error && !content && placeholder}
-        {answered && (
-          <AnswerFooter
-            conversationId={conversationId}
-            content={content}
-            verified={verified}
-            onOpenCode={verified && steps.length > 0 ? () => open("code") : undefined}
-            privacy={props.privacy ?? null}
-            messageId={props.messageId ?? null}
-            feedback={props.feedback ?? null}
-            meta={props.meta ?? null}
-            onRewrite={onRewrite}
+    <PrivacyProvider summary={props.privacy} conversationId={conversationId} messageId={props.messageId ?? null}>
+      <Message from="assistant" className="max-w-full flex-row items-start gap-3">
+        <BellaAvatar className="mt-0.5" />
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <span className="sr-only">Bella said:</span>
+          <StepTimeline
+            entries={entries}
+            artifacts={artifacts}
+            live={live}
+            elapsedMs={props.elapsedMs}
+            onOpen={(callId, tab) => open(tab, { callId })}
+            privacy={props.privacy}
           />
-        )}
-        {answered && onAsk && <RelatedQuestions questions={props.followUps ?? []} onAsk={onAsk} />}
-      </div>
-    </Message>
+          <SourcesRow datasets={props.sources ?? []} />
+          {error ? (
+            <ErrorNotice error={error} onRetry={onRewrite} />
+          ) : content ? (
+            <MessageContent className="w-full text-[0.95rem] leading-relaxed">
+              <div aria-hidden={streaming || undefined} aria-busy={streaming || undefined}>
+                <MessageResponse isAnimating={streaming} parseIncompleteMarkdown={streaming}>
+                  {content}
+                </MessageResponse>
+              </div>
+            </MessageContent>
+          ) : null}
+          {artifacts.length > 0 && (
+            <div className={cn("grid gap-3", artifacts.length > 1 && "sm:grid-cols-2")}>
+              {artifacts.map((a) => (
+                <ArtifactViewer key={a.id} artifactId={a.id} onOpen={() => open("chart", { artifactId: a.id })} />
+              ))}
+            </div>
+          )}
+          {/* The thinking indicator goes last, below any charts already made. */}
+          {!error && !content && placeholder}
+          {answered && (
+            <AnswerFooter
+              conversationId={conversationId}
+              content={content}
+              verified={verified}
+              onOpenCode={verified && steps.length > 0 ? () => open("code") : undefined}
+              privacy={props.privacy ?? null}
+              messageId={props.messageId ?? null}
+              feedback={props.feedback ?? null}
+              meta={props.meta ?? null}
+              onRewrite={onRewrite}
+            />
+          )}
+          {answered && onAsk && <RelatedQuestions questions={props.followUps ?? []} onAsk={onAsk} />}
+        </div>
+      </Message>
+    </PrivacyProvider>
   );
 }
 

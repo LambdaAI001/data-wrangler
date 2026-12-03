@@ -6,9 +6,9 @@ synchronous; callers run it in a thread.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
+from presidio_analyzer import AnalyzerEngine, RecognizerRegistry, RecognizerResult
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
 from app.privacy.entities import ENTITY_TYPES
@@ -21,6 +21,10 @@ class Span:
     end: int
     entity: str
     score: float = 1.0
+    method: str = "pattern"
+    """How it was found: "name_recognition" (spaCy), "pattern", or "column" (exact value)."""
+    detail: str | None = None
+    """For "column": the dataset column the value comes from."""
 
 
 class PiiDetector:
@@ -38,8 +42,14 @@ class PiiDetector:
             entities=list(ENTITY_TYPES),
             score_threshold=self._threshold,
         )
-        spans = [_cleaned(text, Span(r.start, r.end, r.entity_type, r.score)) for r in results]
+        spans = [_cleaned(text, _span(r)) for r in results]
         return resolve_overlaps([s for s in spans if s is not None and s.end > s.start])
+
+
+def _span(result: RecognizerResult) -> Span:
+    recognizer = (result.recognition_metadata or {}).get("recognizer_name", "")
+    method = "name_recognition" if recognizer == "SpacyRecognizer" else "pattern"
+    return Span(result.start, result.end, result.entity_type, result.score, method)
 
 
 _COLUMN_GAP = re.compile(r"\s{2,}|[\t\n]")
@@ -60,7 +70,7 @@ def _cleaned(text: str, span: Span) -> Span | None:
         return span
     gap = _COLUMN_GAP.search(text, span.start, span.end)
     if gap:
-        span = _trimmed(text, Span(span.start, gap.start(), span.entity, span.score))
+        span = _trimmed(text, replace(span, end=gap.start()))
     if _DIGIT.search(text, span.start, span.end) or not _is_full_name(text[span.start : span.end]):
         return None
     return span
@@ -85,7 +95,7 @@ def _trimmed(text: str, span: Span) -> Span:
         start += 1
     while end > start and text[end - 1].isspace():
         end -= 1
-    return Span(start, end, span.entity, span.score)
+    return replace(span, start=start, end=end)
 
 
 def resolve_overlaps(spans: list[Span]) -> list[Span]:

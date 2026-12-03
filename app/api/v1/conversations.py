@@ -18,6 +18,7 @@ from app.api.deps import (
 )
 from app.api.sse import SSE_HEADERS, StreamItem, relay_turn
 from app.core.errors import NotFoundError
+from app.privacy.report import partly_hidden
 from app.schemas.conversations import (
     ConversationCreate,
     ConversationDetail,
@@ -117,6 +118,7 @@ async def get_conversation(
                 update={
                     "artifact_ids": view.artifacts_by_message.get(message.id, []),
                     "feedback": _feedback(view, message.id),
+                    "privacy": partly_hidden(message.privacy),
                 }
             )
             for message in view.messages

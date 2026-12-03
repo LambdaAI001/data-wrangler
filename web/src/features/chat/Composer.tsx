@@ -1,15 +1,5 @@
-import {
-  ArrowUpIcon,
-  AtSignIcon,
-  CheckCircle2Icon,
-  DatabaseIcon,
-  FileUpIcon,
-  LoaderCircleIcon,
-  PaperclipIcon,
-  SquareIcon,
-  XCircleIcon,
-  XIcon,
-} from "lucide-react";
+/** The question box: @ dataset hints, file drop/paste to upload, Enter to send, stop. */
+import { ArrowUpIcon, AtSignIcon, PaperclipIcon, SquareIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -33,22 +23,14 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-import {
-  buildQuestion,
-  filterMentionOptions,
-  findMentionQuery,
-  removeMentionQuery,
-  type MentionQuery,
-} from "./mentions";
-import { ACCEPT_ATTRIBUTE, isAcceptedFile, useDatasetUploads, type Upload } from "./uploads";
+import { DropOverlay, MentionChip, MentionMenu, UploadChip } from "./ComposerParts";
+import { buildQuestion } from "./mentions";
+import { ACCEPT_ATTRIBUTE, isAcceptedFile, useDatasetUploads } from "./uploads";
+import { useMentionMenu, type MentionOption } from "./useMentionMenu";
 
-export interface MentionOption {
-  id: string;
-  name: string;
-}
+export type { MentionOption } from "./useMentionMenu";
 
 export interface ComposerProps {
   /** Send a question. The composer clears itself; it is not called while ``busy``. */
@@ -70,46 +52,8 @@ export interface ComposerProps {
   className?: string;
 }
 
-function UploadChip({ upload, note, onDismiss }: { upload: Upload; note?: string; onDismiss: () => void }) {
-  const icon =
-    upload.state === "ready" ? (
-      <CheckCircle2Icon className="text-emerald-600 dark:text-emerald-400" />
-    ) : upload.state === "failed" ? (
-      <XCircleIcon className="text-destructive" />
-    ) : (
-      <LoaderCircleIcon className="motion-safe:animate-spin" />
-    );
-  const status =
-    upload.state === "uploading"
-      ? "Uploading…"
-      : upload.state === "processing"
-        ? "Processing…"
-        : upload.state === "ready"
-          ? (note ?? "Ready")
-          : (upload.error ?? "Failed");
-  return (
-    <Badge
-      variant="secondary"
-      className="h-auto max-w-full gap-1.5 rounded-lg py-1 pr-1 text-xs font-normal whitespace-normal"
-    >
-      {icon}
-      <span className="font-medium">{upload.filename}</span>
-      <span className="text-muted-foreground">{status}</span>
-      {upload.state !== "uploading" && upload.state !== "processing" && (
-        <button
-          type="button"
-          onClick={onDismiss}
-          className="rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          aria-label={`Dismiss ${upload.filename}`}
-        >
-          <XIcon className="size-3" />
-        </button>
-      )}
-    </Badge>
-  );
-}
+const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-/** The question box: @ dataset hints, file drop/paste to upload, Enter to send, stop. */
 export function Composer({
   onSend,
   busy,
@@ -125,8 +69,6 @@ export function Composer({
 }: ComposerProps) {
   const [text, setText] = useState("");
   const [mentions, setMentions] = useState<MentionOption[]>([]);
-  const [mention, setMention] = useState<MentionQuery | null>(null);
-  const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -135,7 +77,7 @@ export function Composer({
   const addMention = useCallback((option: MentionOption) => {
     setMentions((list) => (list.some((m) => m.id === option.id) ? list : [...list, option]));
   }, []);
-
+  const menu = useMentionMenu({ text, setText, options: mentionOptions, textareaRef, onChoose: addMention });
   const { uploads, upload, dismiss } = useDatasetUploads((dataset) => {
     if (mentionUploads) addMention({ id: dataset.id, name: dataset.name });
     onDatasetReady?.(dataset);
@@ -147,29 +89,6 @@ export function Composer({
     textareaRef.current?.focus();
   }, [restore]);
 
-  const options = mention ? filterMentionOptions(mentionOptions, mention.query) : [];
-  const menuOpen = mention !== null && options.length > 0;
-
-  function syncMention(value: string, caret: number) {
-    const next = findMentionQuery(value, caret);
-    setMention(next);
-    setActive(0);
-  }
-
-  function choose(option: MentionOption) {
-    if (!mention) return;
-    const next = removeMentionQuery(text, mention);
-    setText(next.text);
-    setMention(null);
-    addMention(option);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-    });
-  }
-
   function send() {
     if (busy) return;
     const question = buildQuestion(text, mentions.map((m) => m.name));
@@ -177,41 +96,23 @@ export function Composer({
     onSend(question);
     setText("");
     setMentions([]);
-    setMention(null);
+    menu.close();
   }
 
   function handleFiles(files: FileList | File[]) {
     for (const file of Array.from(files)) {
-      if (!isAcceptedFile(file.name)) {
+      if (isAcceptedFile(file.name)) {
+        void upload(file);
+      } else {
         toast.error(`${file.name} is not a supported file`, {
           description: "Upload a CSV, Excel (.xlsx), JSON or Parquet file.",
         });
-        continue;
       }
-      void upload(file);
     }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (menuOpen) {
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : -1;
-        setActive((i) => (i + step + options.length) % options.length);
-        return;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        event.preventDefault();
-        const option = options[active];
-        if (option) choose(option);
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMention(null);
-        return;
-      }
-    }
+    if (menu.handleKey(event)) return;
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       // Handled here rather than by the form, so a turn in progress never clears the draft.
       event.preventDefault();
@@ -226,25 +127,6 @@ export function Composer({
       handleFiles(files);
     }
   }
-
-  const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
-
-  function openMentionMenu() {
-    const el = textareaRef.current;
-    if (!el) return;
-    const caret = el.selectionStart ?? text.length;
-    const needsSpace = caret > 0 && !/\s$/.test(text.slice(0, caret));
-    const insert = `${needsSpace ? " " : ""}@`;
-    const value = text.slice(0, caret) + insert + text.slice(caret);
-    setText(value);
-    syncMention(value, caret + insert.length);
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(caret + insert.length, caret + insert.length);
-    });
-  }
-
-  const activeId = menuOpen ? `${listId}-${active}` : undefined;
 
   return (
     <div
@@ -268,38 +150,16 @@ export function Composer({
         handleFiles(event.dataTransfer.files);
       }}
     >
-      {menuOpen && (
-        <div className="absolute right-0 bottom-full left-0 z-20 mb-2 overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
-          <p className="px-2 py-1 text-xs text-muted-foreground">Mention a dataset</p>
-          <ul id={listId} role="listbox" aria-label="Datasets" className="m-0 max-h-60 list-none overflow-auto p-0">
-            {options.map((option, index) => (
-              <li
-                key={option.id}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={index === active}
-                className={cn(
-                  "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm",
-                  index === active && "bg-accent text-accent-foreground",
-                )}
-                onMouseEnter={() => setActive(index)}
-                onMouseDown={(event) => {
-                  event.preventDefault(); // keep focus in the textarea
-                  choose(option);
-                }}
-              >
-                <DatabaseIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate">{option.name}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {menu.open && (
+        <MentionMenu
+          listId={listId}
+          options={menu.matches}
+          active={menu.active}
+          onHover={menu.setActive}
+          onChoose={menu.choose}
+        />
       )}
-      {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-brand bg-background/90 text-sm font-medium text-brand">
-          <FileUpIcon className="size-4" aria-hidden="true" /> Drop to add it as a dataset
-        </div>
-      )}
+      {dragging && <DropOverlay />}
       <input
         ref={fileInputRef}
         type="file"
@@ -320,18 +180,7 @@ export function Composer({
         {(mentions.length > 0 || uploads.length > 0) && (
           <PromptInputHeader className="px-3 pt-2.5">
             {mentions.map((m) => (
-              <Badge key={m.id} variant="outline" className="gap-1 rounded-md pr-0.5 font-normal">
-                <AtSignIcon aria-hidden="true" />
-                {m.name}
-                <button
-                  type="button"
-                  className="rounded-sm p-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  aria-label={`Remove ${m.name}`}
-                  onClick={() => setMentions((list) => list.filter((x) => x.id !== m.id))}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </Badge>
+              <MentionChip key={m.id} option={m} onRemove={() => setMentions((list) => list.filter((x) => x.id !== m.id))} />
             ))}
             {uploads.map((u) => (
               <UploadChip
@@ -351,18 +200,18 @@ export function Composer({
             autoFocus={autoFocus}
             aria-label="Message Bella"
             aria-autocomplete="list"
-            aria-expanded={menuOpen}
-            aria-controls={menuOpen ? listId : undefined}
-            aria-activedescendant={activeId}
+            aria-expanded={menu.open}
+            aria-controls={menu.open ? listId : undefined}
+            aria-activedescendant={menu.open ? `${listId}-${menu.active}` : undefined}
             onChange={(event) => {
               setText(event.currentTarget.value);
-              syncMention(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
+              menu.sync(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
             }}
             onSelect={(event) => {
               const el = event.currentTarget;
-              if (mention) syncMention(el.value, el.selectionStart ?? 0);
+              if (menu.mention) menu.sync(el.value, el.selectionStart ?? 0);
             }}
-            onBlur={() => setMention(null)}
+            onBlur={menu.close}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             className="min-h-14 px-4 pt-3 text-[0.95rem]"
@@ -379,7 +228,7 @@ export function Composer({
             </PromptInputButton>
             <PromptInputButton
               tooltip={{ content: "Mention a dataset", shortcut: "@" }}
-              onClick={openMentionMenu}
+              onClick={menu.openMenu}
               aria-label="Mention a dataset"
               disabled={mentionOptions.length === 0}
             >

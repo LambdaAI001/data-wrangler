@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ModelViewSwitch } from "@/features/privacy/ModelView";
 import { cn } from "@/lib/utils";
 
 import { ArtifactViewer } from "./ArtifactViewer";
@@ -103,7 +104,9 @@ function ResultsBody({ state, onChange }: ResultsBodyProps) {
                   <span className="text-muted-foreground">Step {index + 1}</span>{" "}
                   {describeStep(step, stepMadeChart(step, state.artifacts)).title}
                 </h3>
-                <OutputBlock output={step.output ?? ""} failed={step.status === "failed"} />
+                <ModelViewSwitch modelOutput={step.modelOutput}>
+                  <OutputBlock output={step.output ?? ""} failed={step.status === "failed"} />
+                </ModelViewSwitch>
               </section>
             ))}
           </TabsContent>

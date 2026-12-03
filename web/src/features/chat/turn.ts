@@ -3,7 +3,7 @@
  * timeline shared by live turns and saved messages. No React here, so it is unit-tested.
  */
 import type { StreamEvent } from "@/api/sse";
-import type { Message } from "@/api/types";
+import type { Message, PrivacySummary } from "@/api/types";
 
 export type StepStatus = "running" | "done" | "failed";
 
@@ -16,6 +16,8 @@ export interface Step {
   output?: string;
   durationMs?: number;
   status: StepStatus;
+  /** The output as the AI model saw it (saved answers; when personal data was masked). */
+  modelOutput?: string;
 }
 
 /** Text the model wrote before deciding to keep working (an `answer_reset` draft). */
@@ -59,6 +61,8 @@ export interface LiveTurn {
   error: string | null;
   /** Suggested next questions, sent after the answer. */
   followUps: string[];
+  /** Personal data masked so far (null until the first report, or when protection is off). */
+  privacy: PrivacySummary | null;
   done: boolean;
 }
 
@@ -73,6 +77,7 @@ export function newLiveTurn(question: string, startedAt: number): LiveTurn {
     answer: null,
     error: null,
     followUps: [],
+    privacy: null,
     done: false,
   };
 }
@@ -163,6 +168,12 @@ export function applyEvent(turn: LiveTurn, { event, data }: StreamEvent): LiveTu
     }
     case "error":
       return { ...turn, draft: "", error: str(data.message) || "Something went wrong." };
+    case "privacy": {
+      const counts = isRecord(data.counts) ? data.counts : {};
+      const clean: Record<string, number> = {};
+      for (const [type, count] of Object.entries(counts)) if (typeof count === "number") clean[type] = count;
+      return { ...turn, privacy: { counts: clean, total: num(data.total) ?? 0 } };
+    }
     case "follow_ups": {
       const questions = Array.isArray(data.questions) ? data.questions.map(String).filter(Boolean) : [];
       return { ...turn, followUps: questions.slice(0, 3) };
@@ -184,6 +195,7 @@ export function stepsFromMessage(message: Message): Step[] {
     output: call.output,
     durationMs: call.duration_ms,
     status: call.is_error ? "failed" : "done",
+    modelOutput: call.model_output,
   }));
 }
 

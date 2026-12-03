@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, ShieldCheckIcon } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -120,6 +120,15 @@ function DatasetCard({ dataset: d }: { dataset: Dataset }) {
         <span>
           {kind.label} · updated <time dateTime={d.updated_at}>{relativeTime(d.updated_at)}</time>
         </span>
+        {d.personal_data && d.personal_data.length > 0 && (
+          <span
+            className="ml-auto mr-1 inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400"
+            title="Personal data in this dataset is masked before anything is sent to the AI model."
+          >
+            <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
+            Personal data protected
+          </span>
+        )}
         <ChevronRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
       </div>
     </Link>

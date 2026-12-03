@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { PrivacyNote } from "@/features/privacy/PrivacyNote";
 import { cn } from "@/lib/utils";
 
 import { Composer } from "./Composer";
@@ -107,6 +108,9 @@ export function NewChat() {
               placeholder={ready.length ? "Ask about your data, or type @ to mention a dataset…" : "Drop a file here to get started, or ask a question…"}
               autoFocus
             />
+            <div className="mt-1.5 flex justify-center">
+              <PrivacyNote />
+            </div>
           </div>
 
           <section className="mt-6 w-full space-y-2" aria-labelledby="pick-datasets">

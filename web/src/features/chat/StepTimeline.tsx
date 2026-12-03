@@ -22,6 +22,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { PrivacySummary } from "@/api/types";
+import { ModelViewSwitch } from "@/features/privacy/ModelView";
+import { PrivacyStep } from "@/features/privacy/PrivacyStep";
 import { cn } from "@/lib/utils";
 
 import {
@@ -149,7 +152,9 @@ function StepRow({ step, artifacts, onOpen }: StepRowProps) {
               </Suspense>
             )}
             {open && step.output !== undefined && (
-              <OutputBlock output={step.output} failed={step.status === "failed"} />
+              <ModelViewSwitch modelOutput={step.modelOutput}>
+                <OutputBlock output={step.output} failed={step.status === "failed"} />
+              </ModelViewSwitch>
             )}
           </CollapsibleContent>
         </div>
@@ -179,10 +184,12 @@ export interface StepTimelineProps {
   live: boolean;
   elapsedMs?: number;
   onOpen?: (callId: string, tab: PanelTab) => void;
+  /** Personal data masked for this answer; shown as the first step. */
+  privacy?: PrivacySummary | null;
 }
 
 /** The agent's work for one answer: a live plan while running, a collapsed summary after. */
-export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen }: StepTimelineProps) {
+export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen, privacy }: StepTimelineProps) {
   const [open, setOpen] = useState(live);
   const steps = entries.filter((e): e is Step => e.kind === "step");
   if (entries.length === 0) return null;
@@ -194,6 +201,11 @@ export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen }: St
       </ChainOfThoughtHeader>
       <ChainOfThoughtContent className="mt-3 rounded-xl border bg-muted/20 p-3">
         <ol className="m-0 list-none p-0" aria-label="Steps">
+          {privacy && (
+            <li className="group/steps">
+              <PrivacyStep summary={privacy} />
+            </li>
+          )}
           <AnimatePresence initial={false}>
             {entries.map((entry) => (
               <motion.li

@@ -32,6 +32,8 @@ export interface Dataset {
   row_count: number | null;
   column_count: number | null;
   error_message: string | null;
+  /** Personal data types in its columns (masked before reaching the AI model). */
+  personal_data?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -43,6 +45,8 @@ export interface ProfileColumn {
   unique_count: number;
   numeric_text_share?: number;
   non_numeric_values?: string[];
+  /** The personal data type this column holds (from the upload scan). */
+  pii?: string;
 }
 
 export interface DatasetDetail extends Dataset {
@@ -51,6 +55,7 @@ export interface DatasetDetail extends Dataset {
     column_count: number;
     columns: ProfileColumn[];
     sample_rows: Record<string, unknown>[];
+    pii_scanned?: boolean;
   } | null;
   source_query: string | null;
 }
@@ -75,8 +80,36 @@ export interface ToolCall {
   tool: string;
   arguments: Record<string, unknown>;
   output: string;
+  /** The output as the AI model saw it, with personal data masked (when it differs). */
+  model_output?: string;
   is_error: boolean;
   duration_ms: number;
+}
+
+/** Personal data masked before the model saw it: distinct values by entity type. */
+export interface PrivacySummary {
+  counts: Record<string, number>;
+  total: number;
+}
+
+export interface MaskedEntity {
+  type: string;
+  label: string;
+  example: string;
+}
+
+export interface PrivacyPolicy {
+  enabled: boolean;
+  engine: string;
+  masked: MaskedEntity[];
+  not_masked: string[];
+}
+
+export interface PrivacyStats {
+  days: number;
+  answers_protected: number;
+  values_masked: number;
+  by_type: Record<string, number>;
 }
 
 export interface Message {
@@ -95,6 +128,8 @@ export interface Message {
   follow_ups?: string[] | null;
   /** Your own rating of this answer. */
   feedback?: Feedback | null;
+  /** Personal data masked before the model saw it (null when protection was off). */
+  privacy?: PrivacySummary | null;
   created_at: string;
 }
 

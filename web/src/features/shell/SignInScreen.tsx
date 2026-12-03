@@ -1,4 +1,4 @@
-import { ArrowRightIcon, CodeIcon, LockIcon, SparklesIcon } from "lucide-react";
+import { ArrowRightIcon, CodeIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
 
@@ -11,7 +11,7 @@ export const TAGLINE = "Ask questions about your data. Every number comes from c
 const POINTS = [
   { icon: SparklesIcon, text: "Plain-language questions over your spreadsheets and databases" },
   { icon: CodeIcon, text: "Every answer shows the code that produced it" },
-  { icon: LockIcon, text: "Your data stays in Britam's workspace" },
+  { icon: ShieldCheckIcon, text: "Personal data is masked before any AI model sees it" },
 ];
 
 /** Branded landing for signed-out visitors: the human Bella, the promise, one sign-in button. */

@@ -18,11 +18,9 @@ import type { DatasetDetail, ProfileColumn } from "../api/types";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { atLeast, useWorkspace } from "../hooks";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import {
-  dtypeMeta,
   fileKind,
   formatBytes,
   formatCount,
@@ -30,7 +28,9 @@ import {
   relativeTime,
   summarizeProfile,
 } from "@/features/datasets/format";
+import { ColumnCard } from "@/features/datasets/ColumnCard";
 import { StatusPill } from "@/features/datasets/StatusPill";
+import { PersonalDataNotice } from "@/features/privacy/PersonalData";
 import { ConfirmDialog } from "@/features/shell/ConfirmDialog";
 import { Page, PageHeader } from "@/features/shell/page";
 
@@ -179,6 +179,7 @@ export function DatasetDetailPage() {
             <SectionTitle id="columns" count={d.profile.columns.length}>
               Columns
             </SectionTitle>
+            <PersonalDataNotice columns={d.profile.columns} />
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {d.profile.columns.map((c) => (
                 <li key={c.name}>
@@ -245,57 +246,6 @@ function ProfileOverview({ rowCount, columns }: { rowCount: number; columns: Pro
         </div>
       ))}
     </dl>
-  );
-}
-
-function ColumnCard({ column: c, rowCount }: { column: ProfileColumn; rowCount: number }) {
-  const meta = dtypeMeta(c.dtype);
-  const missingShare = rowCount > 0 ? c.null_count / rowCount : 0;
-  return (
-    <div className="flex h-full flex-col gap-3 rounded-xl border bg-card p-4">
-      <div className="flex items-start gap-2.5">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground" title={meta.label}>
-          <meta.icon className="size-4" aria-hidden="true" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium" title={c.name}>
-            {c.name}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {meta.label} · <code className="font-mono">{c.dtype}</code>
-          </p>
-        </div>
-      </div>
-      <dl className="grid grid-cols-2 gap-2 text-xs">
-        <div>
-          <dt className="text-muted-foreground">Missing</dt>
-          <dd className="font-medium tabular-nums">
-            {c.null_count.toLocaleString()}
-            {c.null_count > 0 && <span className="font-normal text-muted-foreground"> ({formatShare(missingShare)})</span>}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-muted-foreground">Distinct</dt>
-          <dd className="font-medium tabular-nums">{c.unique_count.toLocaleString()}</dd>
-        </div>
-      </dl>
-      <Progress
-        value={Math.min(100, missingShare * 100)}
-        aria-label={`${c.name}: ${formatShare(missingShare)} missing`}
-        className="*:data-[slot=progress-indicator]:bg-chart-3"
-      />
-      {c.non_numeric_values && c.non_numeric_values.length > 0 && (
-        <p className="rounded-md bg-chart-3/10 px-2.5 py-2 text-xs text-foreground">
-          Mostly numbers stored as text. Non-numeric codes:{" "}
-          {c.non_numeric_values.map((v, i) => (
-            <span key={v}>
-              {i > 0 && ", "}
-              <code className="rounded bg-background/70 px-1 font-mono">{v}</code>
-            </span>
-          ))}
-        </p>
-      )}
-    </div>
   );
 }
 

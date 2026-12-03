@@ -4,11 +4,12 @@ import { atLeast, useWorkspace } from "../hooks";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Audit } from "@/features/settings/Audit";
 import { Members } from "@/features/settings/Members";
+import { Privacy } from "@/features/settings/Privacy";
 import { Usage } from "@/features/settings/Usage";
 import { RoleBadge } from "@/features/shell/RoleBadge";
 import { Forbidden, Page, PageHeader } from "@/features/shell/page";
 
-type Tab = "members" | "usage" | "audit";
+type Tab = "members" | "usage" | "privacy" | "audit";
 
 /** Workspace administration (admins and owners). */
 export function SettingsPage() {
@@ -34,6 +35,7 @@ export function SettingsPage() {
         <TabsList className="mb-4">
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="usage">Usage &amp; budget</TabsTrigger>
+          <TabsTrigger value="privacy">Privacy</TabsTrigger>
           <TabsTrigger value="audit">Audit log</TabsTrigger>
         </TabsList>
         <TabsContent value="members">
@@ -41,6 +43,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="usage">
           <Usage workspaceId={workspace.id} workspaceName={workspace.name} isOwner={role === "owner"} />
+        </TabsContent>
+        <TabsContent value="privacy">
+          <Privacy workspaceId={workspace.id} />
         </TabsContent>
         <TabsContent value="audit">
           <Audit workspaceId={workspace.id} />

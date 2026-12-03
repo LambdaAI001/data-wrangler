@@ -6,11 +6,13 @@ model just means no suggestions, never a failed turn.
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import structlog
 from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage
 
+from app.agent.usage import TokenUsage
 from app.privacy.guard import PrivacyGuard
 from app.privacy.vault import PrivacyVault
 
@@ -50,6 +52,14 @@ def parse_follow_ups(text: str, question: str) -> list[str]:
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class FollowUps:
+    questions: list[str] = field(default_factory=list)
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    """Tokens the call used: counted in the answer's usage and the workspace budget."""
+    model: str | None = None
+
+
 class FollowUpSuggester:
     def __init__(self, generator: ChatGenerator) -> None:
         self._generator = generator
@@ -60,8 +70,8 @@ class FollowUpSuggester:
         answer: str,
         dataset_names: Sequence[str],
         vault: PrivacyVault | None = None,
-    ) -> list[str]:
-        """Up to three follow-up questions; raises on model errors (callers decide).
+    ) -> FollowUps:
+        """Up to three follow-up questions and the call's usage; raises on model errors.
 
         With ``vault`` (the answer's privacy vault), the question and answer are masked
         on the way to the model and the suggestions unmasked on the way back.
@@ -79,4 +89,9 @@ class FollowUpSuggester:
         )
         replies: list[ChatMessage] = result.get("replies") or []
         text = replies[0].text if replies and replies[0].text else ""
-        return parse_follow_ups(text, question)
+        model = replies[0].meta.get("model") if replies else None
+        return FollowUps(
+            questions=parse_follow_ups(text, question),
+            usage=TokenUsage.of_replies(replies),
+            model=model if isinstance(model, str) and model else None,
+        )

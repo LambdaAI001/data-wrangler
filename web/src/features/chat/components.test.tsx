@@ -9,6 +9,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { RelatedQuestions, SourcesRow } from "./AnswerExtras";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { Composer } from "./Composer";
+import { metaRows } from "./AnswerFooter";
 import { AssistantTurn, formatMeta } from "./MessageViews";
 import { PanelContext, type PanelState } from "./panel";
 import type { Step } from "./turn";
@@ -184,5 +185,26 @@ describe("answer extras", () => {
     expect(container).toBeEmptyDOMElement();
     wrap(<SourcesRow datasets={[{ id: "d1", name: "e2e_regional_sales" }]} />);
     expect(screen.getByRole("link", { name: /e2e_regional_sales/ })).toHaveAttribute("href", "/datasets/d1");
+  });
+});
+
+describe("answer details", () => {
+  it("lists time, tokens, cost, model and whether follow-ups are included", () => {
+    expect(
+      metaRows({
+        model: "m",
+        promptTokens: 50,
+        completionTokens: 19,
+        costUsd: "0.0012",
+        latencyMs: 4200,
+        includesFollowUps: true,
+      }),
+    ).toEqual([
+      ["Time", "4.2 s"],
+      ["Tokens", "69"],
+      ["Cost", "$0.0012"],
+      ["Model", "m"],
+      ["Includes", "Follow-up suggestions"],
+    ]);
   });
 });

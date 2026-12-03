@@ -1,9 +1,14 @@
 """Around an answer: suggested follow-up questions and helpful / not helpful ratings."""
 
-import pytest
+from typing import cast
 
-from app.db.models import WorkspaceRole
-from tests.fakes import FakeExecutor, answer
+import pytest
+from haystack.components.generators.chat.types import ChatGenerator
+from sqlalchemy import update
+
+from app.core.config import ModelPrice
+from app.db.models import Workspace, WorkspaceRole
+from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer
 from tests.integration.chat import answered, ask, new_conversation, scripted
 from tests.integration.live_app import LiveApp
 
@@ -88,3 +93,48 @@ async def test_feedback_is_private_to_each_user(live: LiveApp) -> None:
     async with live.client(None, as_user=admin) as admin_client:
         detail = (await admin_client.get(f"/api/v1/conversations/{conversation_id}")).json()
         assert detail["messages"][1]["feedback"] is None
+
+
+async def test_follow_up_tokens_and_cost_count_toward_the_answer(live: LiveApp) -> None:
+    # A token costs $1 each way, so costs equal token counts.
+    price = ModelPrice(input_per_million=1_000_000, output_per_million=1_000_000)
+    live.settings = live.settings.model_copy(update={"llm_prices": {"test-model": price}})
+    suggestions = scripted(answer("Which year grew fastest?"))
+    async with live.client(answered("Done."), FakeExecutor(), follow_ups=suggestions) as client:
+        conversation_id = await new_conversation(client)
+
+        events = await ask(client, conversation_id, "Hello?")
+
+        final = next(data for name, data in events if name == "answer")
+        # The answer event reports the agent run alone (30 + 12 tokens)...
+        assert (final["prompt_tokens"], final["completion_tokens"]) == (30, 12)
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        saved = detail["messages"][1]
+        # ...and the saved answer adds the follow-up call (20 + 7), which budgets sum.
+        assert (saved["prompt_tokens"], saved["completion_tokens"]) == (50, 19)
+        assert float(saved["cost_usd"]) == 69.0
+
+
+async def test_follow_ups_are_skipped_once_the_budget_is_spent(live: LiveApp) -> None:
+    async with live.session_factory() as session:
+        await session.execute(
+            update(Workspace)
+            .where(Workspace.id == live.workspace_id)
+            .values(monthly_token_budget=1)
+        )
+        await session.commit()
+    suggestions = ScriptedChatGenerator([answer("Unused?")])
+    async with live.client(
+        answered("Done."), FakeExecutor(), follow_ups=cast(ChatGenerator, suggestions)
+    ) as client:
+        conversation_id = await new_conversation(client)
+
+        events = await ask(client, conversation_id, "Hello?")
+
+        assert [name for name, _ in events][-2:] == ["answer", "done"]
+        assert suggestions.calls == []
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert (
+            detail["messages"][1]["prompt_tokens"],
+            detail["messages"][1]["completion_tokens"],
+        ) == (30, 12)

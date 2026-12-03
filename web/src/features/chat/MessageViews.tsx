@@ -189,6 +189,7 @@ export function SavedAssistantMessage({
         completionTokens: message.completion_tokens,
         costUsd: message.cost_usd,
         latencyMs: message.latency_ms,
+        includesFollowUps: (message.follow_ups?.length ?? 0) > 0,
       }}
     />
   );

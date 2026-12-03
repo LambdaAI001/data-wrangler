@@ -34,6 +34,8 @@ export interface AnswerMeta {
   completionTokens: number | null;
   costUsd: string | null;
   latencyMs: number | null;
+  /** Tokens and cost include the follow-up suggestions call. */
+  includesFollowUps?: boolean;
 }
 
 /** Label/value rows for the answer details tooltip (unknown parts are left out). */
@@ -48,6 +50,7 @@ export function metaRows(meta: AnswerMeta): [string, string][] {
     rows.push(["Cost", `$${Number(meta.costUsd).toFixed(4)}`]);
   }
   if (meta.model) rows.push(["Model", meta.model]);
+  if (meta.includesFollowUps) rows.push(["Includes", "Follow-up suggestions"]);
   return rows;
 }
 

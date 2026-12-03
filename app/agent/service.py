@@ -22,6 +22,7 @@ from app.agent.events import EmitEvent, PrivacyEvent
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
+from app.agent.usage import TokenUsage
 from app.core.config import Settings
 from app.core.errors import ServiceUnavailableError
 from app.db.models import Dataset
@@ -123,7 +124,7 @@ class AgentService:
             )
             messages = [*self._history_messages(history), ChatMessage.from_user(question)]
             result = await self._run(agent, messages, stream)
-            usage = _Usage.of(result)
+            usage = TokenUsage.of_agent_result(result)
             reprompted = False
 
             if toolbox.code_runs == 0 and result.get("exit_reason") != _MAX_STEPS:
@@ -135,7 +136,7 @@ class AgentService:
                 result = await self._run(
                     agent, [*follow_up, ChatMessage.from_user(VERIFY_PROMPT)], stream
                 )
-                usage = usage + _Usage.of(result)
+                usage = usage + TokenUsage.of_agent_result(result)
             if privacy is not None:
                 await privacy.annotate(toolbox.trace)
 
@@ -223,23 +224,6 @@ class AgentService:
             for m in recent
             if m.content
         ]
-
-
-@dataclass(frozen=True, slots=True)
-class _Usage:
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-
-    @classmethod
-    def of(cls, result: dict[str, Any]) -> "_Usage":
-        usage = result.get("token_usage") or {}
-        return cls(int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0)))
-
-    def __add__(self, other: "_Usage") -> "_Usage":
-        return _Usage(
-            self.prompt_tokens + other.prompt_tokens,
-            self.completion_tokens + other.completion_tokens,
-        )
 
 
 @asynccontextmanager

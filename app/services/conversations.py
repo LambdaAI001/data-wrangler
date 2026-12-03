@@ -14,7 +14,14 @@ from app.agent.service import HistoryMessage
 from app.auth.permissions import Permission
 from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
-from app.db.models import Conversation, Dataset, DatasetStatus, Message, MessageRole
+from app.db.models import (
+    Conversation,
+    Dataset,
+    DatasetStatus,
+    Message,
+    MessageFeedback,
+    MessageRole,
+)
 from app.infra.storage import ObjectStore
 from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
@@ -36,6 +43,8 @@ class ConversationView:
     dataset_ids: list[uuid.UUID]
     messages: Sequence[Message] = ()
     artifacts_by_message: dict[uuid.UUID, list[uuid.UUID]] = field(default_factory=dict)
+    feedback_by_message: dict[uuid.UUID, MessageFeedback] = field(default_factory=dict)
+    """The caller's own feedback on each answer."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +117,36 @@ class ConversationService:
             await self._conversations.dataset_ids(conversation.id),
             await self._conversations.messages(conversation.id),
             dict(artifacts),
+            await self._conversations.feedback_by_user(conversation.id, workspace.user_id),
         )
+
+    async def set_feedback(
+        self,
+        workspace: WorkspaceContext,
+        conversation_id: uuid.UUID,
+        message_id: uuid.UUID,
+        rating: int | None,
+        comment: str | None,
+    ) -> None:
+        """Rate an answer in a conversation the caller can see (None clears the rating)."""
+        conversation = await self._get(workspace, conversation_id)
+        messages = await self._conversations.messages(conversation.id)
+        if not any(m.id == message_id and m.role is MessageRole.ASSISTANT for m in messages):
+            raise NotFoundError("Message not found.")
+        if rating is None:
+            await self._conversations.clear_feedback(message_id, workspace.user_id)
+        else:
+            await self._conversations.set_feedback(
+                workspace.id, message_id, workspace.user_id, rating, comment
+            )
+        self._audit.record_for(
+            workspace,
+            "message.feedback",
+            "message",
+            message_id,
+            {"rating": rating, "has_comment": bool(comment)},
+        )
+        await self._session.commit()
 
     async def list_mine(
         self, workspace: WorkspaceContext, *, limit: int, offset: int

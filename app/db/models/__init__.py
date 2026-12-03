@@ -3,7 +3,13 @@
 from app.db.models.artifact import Artifact
 from app.db.models.audit import AuditEvent
 from app.db.models.connection import ConnectionKind, DataConnection
-from app.db.models.conversation import Conversation, Message, MessageRole, conversation_datasets
+from app.db.models.conversation import (
+    Conversation,
+    Message,
+    MessageFeedback,
+    MessageRole,
+    conversation_datasets,
+)
 from app.db.models.dataset import Dataset, DatasetStatus
 from app.db.models.job import Job, JobStatus
 from app.db.models.user import User, WorkspaceMembership, WorkspaceRole
@@ -20,6 +26,7 @@ __all__ = [
     "Job",
     "JobStatus",
     "Message",
+    "MessageFeedback",
     "MessageRole",
     "User",
     "Workspace",

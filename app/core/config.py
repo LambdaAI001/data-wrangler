@@ -156,6 +156,9 @@ class Settings(BaseSettings):
     agent_history_messages: int = Field(default=20, ge=0)
     agent_tool_result_max_chars: int = Field(default=8_000, ge=500)
     agent_run_timeout_s: float = Field(default=600.0, gt=0)
+    follow_ups_enabled: bool = True
+    """Suggest three follow-up questions after each answer (one short extra model call)."""
+    follow_ups_timeout_s: float = Field(default=30.0, gt=0)
     agent_max_datasets: int = Field(default=50, ge=1)
 
     # Conversations

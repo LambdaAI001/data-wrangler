@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +23,16 @@ class MessageCreate(BaseModel):
     content: str = Field(min_length=1)
 
 
+class FeedbackWrite(BaseModel):
+    rating: Literal[1, -1] = Field(description="1: helpful; -1: not helpful.")
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+class FeedbackRead(BaseModel):
+    rating: Literal[1, -1]
+    comment: str | None
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -37,6 +47,10 @@ class MessageRead(BaseModel):
     cost_usd: Decimal | None
     error_message: str | None
     artifact_ids: list[uuid.UUID] = Field(default_factory=list)
+    follow_ups: list[str] | None = None
+    feedback: FeedbackRead | None = Field(
+        default=None, description="Your own rating of this answer, if any."
+    )
     created_at: datetime
 
 

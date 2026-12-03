@@ -15,6 +15,7 @@ import anyio
 import httpx
 import structlog
 
+from app.agent.follow_ups import FollowUpSuggester
 from app.agent.llm import build_chat_generator
 from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
@@ -76,6 +77,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),
             settings,
+            FollowUpSuggester(generator) if generator is not None else None,
         )
         yield Worker(
             JobQueue(session_factory),

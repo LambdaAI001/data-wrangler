@@ -353,3 +353,88 @@ async def test_conversation_exports_as_html_and_docx(live: LiveApp) -> None:
     assert as_docx.status_code == 200
     assert as_docx.content[:2] == b"PK"  # a .docx is a zip archive
     assert not_hers.status_code == 404
+
+
+def _answered(text: str) -> ChatGenerator:
+    """A turn that runs code once, then answers (so no verification follow-up is needed)."""
+    return _generator(tool_call("run_python", code="print(1)"), answer(text))
+
+
+async def test_follow_ups_are_streamed_and_saved(live: LiveApp) -> None:
+    suggestions = _generator(
+        answer(
+            "- Which year grew fastest?\n2. How does 2025 compare with 2007?\nWhat is the trend?"
+        )
+    )
+    async with live.client(
+        _answered("Net worth was highest at the end of the period."),
+        FakeExecutor(),
+        follow_ups=suggestions,
+    ) as client:
+        conversation_id = await _conversation(client)
+
+        events = await _ask(client, conversation_id, "What was net worth in 2007?")
+
+        names = [name for name, _ in events]
+        assert names[-3:] == ["answer", "follow_ups", "done"]
+        follow_ups = events[-2][1]
+        expected = [
+            "Which year grew fastest?",
+            "How does 2025 compare with 2007?",
+            "What is the trend?",
+        ]
+        assert follow_ups == {"message_id": events[-3][1]["message_id"], "questions": expected}
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert detail["messages"][1]["follow_ups"] == expected
+
+
+async def test_failed_follow_ups_do_not_fail_the_turn(live: LiveApp) -> None:
+    broken = _generator(RuntimeError("model down"))
+    async with live.client(_answered("Done."), FakeExecutor(), follow_ups=broken) as client:
+        conversation_id = await _conversation(client)
+
+        events = await _ask(client, conversation_id, "Hello?")
+
+        assert [name for name, _ in events][-2:] == ["answer", "done"]
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert detail["messages"][1]["follow_ups"] is None
+
+
+async def test_answer_feedback_can_be_set_changed_and_cleared(live: LiveApp) -> None:
+    async with live.client(_answered("Done."), FakeExecutor()) as client:
+        conversation_id = await _conversation(client)
+        events = await _ask(client, conversation_id, "Hello?")
+        message_id = events[-2][1]["message_id"]
+        url = f"/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback"
+
+        assert (await client.put(url, json={"rating": 1})).json() == {"rating": 1, "comment": None}
+        changed = await client.put(url, json={"rating": -1, "comment": "  Wrong year  "})
+        assert changed.json() == {"rating": -1, "comment": "Wrong year"}
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        user_message, assistant = detail["messages"]
+        assert assistant["feedback"] == {"rating": -1, "comment": "Wrong year"}
+        assert user_message["feedback"] is None
+
+        assert (await client.delete(url)).status_code == 204
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert detail["messages"][1]["feedback"] is None
+
+        # Only answers can be rated, and only 1 or -1.
+        user_url = url.replace(message_id, user_message["id"])
+        assert (await client.put(user_url, json={"rating": 1})).status_code == 404
+        assert (await client.put(url, json={"rating": 5})).status_code == 422
+
+
+async def test_feedback_is_private_to_each_user(live: LiveApp) -> None:
+    admin = await live.add_user(WorkspaceRole.ADMIN, "admin@example.com")
+    async with live.client(_answered("Done."), FakeExecutor()) as client:
+        conversation_id = await _conversation(client)
+        events = await _ask(client, conversation_id, "Hello?")
+        message_id = events[-2][1]["message_id"]
+        url = f"/api/v1/conversations/{conversation_id}/messages/{message_id}/feedback"
+        await client.put(url, json={"rating": 1})
+
+    # An admin can read the conversation but sees only their own (absent) rating.
+    async with live.client(None, as_user=admin) as admin_client:
+        detail = (await admin_client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert detail["messages"][1]["feedback"] is None

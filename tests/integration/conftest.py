@@ -25,6 +25,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.agent.follow_ups import FollowUpSuggester
 from app.agent.service import AgentService
 from app.api.deps import get_db_session
 from app.auth.tokens import TokenVerifier
@@ -261,6 +262,7 @@ class LiveApp:
         workspace_id: uuid.UUID | object | None = LIVE_WORKSPACE,
         rate_limiter: RateLimiter | None = None,
         roles: tuple[str, ...] = (),
+        follow_ups: ChatGenerator | None = None,
     ) -> AsyncIterator[AsyncClient]:
         """``as_user`` need not exist yet (first login); ``workspace_id=None`` sends no
         X-Workspace-ID header."""
@@ -282,7 +284,14 @@ class LiveApp:
             executor or SubprocessExecutor(ExecutorLimits.from_settings(settings)),
             self.storage,
         )
-        turns = TurnRunner(self.session_factory, agent, artifact_service, self.events, settings)
+        turns = TurnRunner(
+            self.session_factory,
+            agent,
+            artifact_service,
+            self.events,
+            settings,
+            FollowUpSuggester(follow_ups) if follow_ups is not None else None,
+        )
         worker = Worker(
             JobQueue(self.session_factory),
             {TURN_JOB: turns.handle},

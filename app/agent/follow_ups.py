@@ -1,0 +1,68 @@
+"""Suggested next questions after an answer (Perplexity-style "Related" questions).
+
+One short, tool-free model call per answer. It is best effort: any failure or a slow
+model just means no suggestions, never a failed turn.
+"""
+
+import re
+from collections.abc import Sequence
+
+import structlog
+from haystack.components.generators.chat.types import ChatGenerator
+from haystack.dataclasses import ChatMessage
+
+logger = structlog.get_logger(__name__)
+
+MAX_FOLLOW_UPS = 3
+_MAX_CHARS = 140
+_ANSWER_CHARS = 4000  # enough context; keeps the call cheap
+
+_SYSTEM = """\
+You suggest follow-up questions for a data analyst assistant.
+Given the user's question, the assistant's answer and the datasets available, write
+exactly 3 short follow-up questions the user is likely to ask next.
+- Each must be answerable from the listed datasets, specific to them, and different from
+  the original question and from each other.
+- Under 15 words each, phrased as the user would type them.
+- Output only the 3 questions, one per line, with no numbering, bullets or other text."""
+
+_BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|Q\d*[:.])\s*")
+
+
+def parse_follow_ups(text: str, question: str) -> list[str]:
+    """Clean model output into at most three distinct questions."""
+    seen = {question.strip().casefold()}
+    out: list[str] = []
+    for line in text.splitlines():
+        candidate = _BULLET.sub("", line).strip().strip('"').strip()
+        if not candidate or len(candidate) > _MAX_CHARS or candidate.endswith(":"):
+            continue
+        key = candidate.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(candidate)
+        if len(out) == MAX_FOLLOW_UPS:
+            break
+    return out
+
+
+class FollowUpSuggester:
+    def __init__(self, generator: ChatGenerator) -> None:
+        self._generator = generator
+
+    async def suggest(self, question: str, answer: str, dataset_names: Sequence[str]) -> list[str]:
+        """Up to three follow-up questions; raises on model errors (callers decide)."""
+        datasets = ", ".join(dataset_names) or "the user's uploaded datasets"
+        prompt = (
+            f"Datasets: {datasets}\n\n"
+            f"User question:\n{question}\n\n"
+            f"Assistant answer:\n{answer[:_ANSWER_CHARS]}"
+        )
+        result = await self._generator.run_async(  # type: ignore[attr-defined]
+            messages=[ChatMessage.from_system(_SYSTEM), ChatMessage.from_user(prompt)],
+            generation_kwargs={"max_tokens": 400, "temperature": 0.4},
+        )
+        replies: list[ChatMessage] = result.get("replies") or []
+        text = replies[0].text if replies and replies[0].text else ""
+        return parse_follow_ups(text, question)

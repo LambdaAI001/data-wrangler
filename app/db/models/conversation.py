@@ -5,7 +5,18 @@ import uuid
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Column, ForeignKey, Integer, Numeric, String, Table, Text, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Integer,
+    Numeric,
+    SmallInteger,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -72,3 +83,24 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
     """Estimated at answer time from the configured price of ``model``; None if unpriced."""
     error_message: Mapped[str | None] = mapped_column(Text)
+    follow_ups: Mapped[list[str] | None] = mapped_column(JSONB)
+    """Suggested next questions, generated after the answer; None when there are none."""
+
+
+class MessageFeedback(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
+    """A user's rating of one assistant answer: +1 helpful, -1 not; one per user and answer."""
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (
+        UniqueConstraint("message_id", "user_id"),
+        CheckConstraint("rating IN (-1, 1)", name="rating"),
+    )
+
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rating: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    comment: Mapped[str | None] = mapped_column(Text)

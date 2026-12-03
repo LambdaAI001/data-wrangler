@@ -12,6 +12,7 @@ from typing import Any
 import anyio
 import structlog
 from opentelemetry import trace
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.events import (
@@ -22,6 +23,7 @@ from app.agent.events import (
     ToolCallEvent,
     ToolResultEvent,
 )
+from app.agent.follow_ups import FollowUpSuggester
 from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -52,8 +54,10 @@ class TurnRunner:
         artifacts: ArtifactService,
         events: TurnEvents,
         settings: Settings,
+        follow_ups: FollowUpSuggester | None = None,
     ) -> None:
         self._session_factory = session_factory
+        self._follow_ups = follow_ups if settings.follow_ups_enabled else None
         self._agent = agent
         self._artifacts = artifacts
         self._events = events
@@ -149,6 +153,7 @@ class TurnRunner:
                     "cost_usd": _cost(self._settings, outcome),
                 },
             )
+            await self._send_follow_ups(turn, outcome, message_id, send)
         else:
             if draft_open:
                 # The draft will never become an answer: tell the client to drop it.
@@ -156,6 +161,33 @@ class TurnRunner:
             code, message = error or _UNEXPECTED
             await send("error", {"code": code, "message": message, "request_id": request_id})
         await send("done", {})
+
+    async def _send_follow_ups(
+        self, turn: Turn, outcome: AgentOutcome, message_id: uuid.UUID, send: SendEvent
+    ) -> None:
+        """Suggest next questions, save them on the answer and stream them. Best effort."""
+        if self._follow_ups is None or not outcome.answer.strip():
+            return
+        try:
+            with anyio.fail_after(self._settings.follow_ups_timeout_s):
+                questions = await self._follow_ups.suggest(
+                    turn.question, outcome.answer, [d.name for d in turn.datasets]
+                )
+        except Exception as exc:  # noqa: BLE001  (suggestions are optional)
+            logger.warning("follow_ups_failed", error=repr(exc))
+            return
+        if not questions:
+            return
+        try:
+            async with self._session_factory() as session:
+                await session.execute(
+                    update(Message).where(Message.id == message_id).values(follow_ups=questions)
+                )
+                await session.commit()
+        except Exception:
+            logger.exception("follow_ups_save_failed")
+            return
+        await send("follow_ups", {"message_id": str(message_id), "questions": questions})
 
     async def _save(
         self, turn: Turn, outcome: AgentOutcome | None, error: tuple[str, str] | None

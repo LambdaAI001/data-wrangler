@@ -4,10 +4,17 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import delete, func, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Artifact, Conversation, Message, conversation_datasets
+from app.db.models import (
+    Artifact,
+    Conversation,
+    Message,
+    MessageFeedback,
+    conversation_datasets,
+)
 
 
 class ConversationRepository:
@@ -51,6 +58,47 @@ class ConversationRepository:
 
     def add_message(self, message: Message) -> None:
         self._session.add(message)
+
+    async def feedback_by_user(
+        self, conversation_id: uuid.UUID, user_id: uuid.UUID
+    ) -> dict[uuid.UUID, MessageFeedback]:
+        """The user's feedback on this conversation's answers, keyed by message id."""
+        statement = (
+            select(MessageFeedback)
+            .join(Message, Message.id == MessageFeedback.message_id)
+            .where(Message.conversation_id == conversation_id, MessageFeedback.user_id == user_id)
+        )
+        rows = (await self._session.execute(statement)).scalars().all()
+        return {row.message_id: row for row in rows}
+
+    async def set_feedback(
+        self,
+        workspace_id: uuid.UUID,
+        message_id: uuid.UUID,
+        user_id: uuid.UUID,
+        rating: int,
+        comment: str | None,
+    ) -> None:
+        """Insert or replace the user's rating of one answer."""
+        statement = pg_insert(MessageFeedback).values(
+            workspace_id=workspace_id,
+            message_id=message_id,
+            user_id=user_id,
+            rating=rating,
+            comment=comment,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=[MessageFeedback.message_id, MessageFeedback.user_id],
+            set_={"rating": rating, "comment": comment, "updated_at": func.now()},
+        )
+        await self._session.execute(statement)
+
+    async def clear_feedback(self, message_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        await self._session.execute(
+            delete(MessageFeedback).where(
+                MessageFeedback.message_id == message_id, MessageFeedback.user_id == user_id
+            )
+        )
 
     async def artifacts(self, conversation_id: uuid.UUID) -> Sequence[Artifact]:
         statement = (

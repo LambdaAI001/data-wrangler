@@ -213,11 +213,14 @@ class ChartRecorder:
             "filter the data first (e.g. groupby().sum() or sql() with GROUP BY), "
             "then chart the smaller result."
         )
+        _periods_to_timestamps(chart)
         try:
             with alt.data_transformers.enable("default", max_rows=self._max_rows):
                 spec = to_dict()
         except alt.MaxRowsError:
             raise ValueError(too_many) from None
+        except TypeError as exc:
+            raise _unserializable(exc) from None
         if not isinstance(spec, dict):
             raise TypeError("show_chart() takes an Altair chart.")
         if contains_url_key(spec):
@@ -233,6 +236,8 @@ class ChartRecorder:
             raise ValueError(
                 "The chart data contains NaN or infinite values. Drop or fill them first."
             ) from None
+        except TypeError as exc:
+            raise _unserializable(exc) from None
         if len(body) > self._max_bytes:
             raise ValueError(
                 f"The chart is too large ({len(body):,} bytes; the limit is "
@@ -242,6 +247,28 @@ class ChartRecorder:
         filename = f"chart_{len(self.saved) + 1}.vl.json"
         (self._dir / filename).write_bytes(body)
         self.saved.append((filename, f"application/vnd.vegalite.v{major}+json"))
+
+
+def _unserializable(exc: TypeError) -> Exception:
+    """An actionable message for chart data JSON cannot hold (other errors pass through)."""
+    if "JSON serializable" not in str(exc):
+        return exc
+    return TypeError(
+        f"The chart data has values a chart cannot show ({exc}). Convert that column "
+        "first, e.g. df['col'] = df['col'].astype(str), then call show_chart again."
+    )
+
+
+def _periods_to_timestamps(chart: Any) -> None:
+    """pandas Period columns (from ``.dt.to_period("M")``) are not JSON serializable:
+    chart them as timestamps, which keeps them on a time axis."""
+    import pandas as pd
+
+    data = getattr(chart, "data", None)
+    if isinstance(data, pd.DataFrame):
+        periods = [c for c in data.columns if isinstance(data[c].dtype, pd.PeriodDtype)]
+        if periods:
+            chart.data = data.assign(**{str(c): data[c].dt.to_timestamp() for c in periods})
 
 
 def main(request_path: str) -> None:

@@ -111,6 +111,28 @@ itself; it works on the imported copy.
   (`sa` / `Bella-test-1`). Allow them with
   `BELLA_CONNECTION_ALLOWED_HOSTS=["mysql", "sqlserver"]`.
 
+### Personal data protection
+
+Everything sent to the language model is masked first with
+[Presidio](https://presidio.dataprivacystack.org/) (spaCy `en_core_web_lg`), on Bella's own
+servers (`app/privacy/`). The model sees placeholders such as `<PERSON_1>`; Bella restores
+real values in its code and answers, so the provider never receives them.
+
+- **Masked:** names, emails, phone numbers, card numbers, bank accounts (IBAN), IP
+  addresses, Kenyan national ID numbers, KRA PINs, passport, policy and claim numbers.
+  **Not masked:** dates, locations, amounts and nationality (needed for analysis).
+  `GET /api/v1/privacy` serves this list; the web app shows it from there.
+- **How:** a wrapper around the agent's chat generator masks every message (questions,
+  history, tool calls and results) and unmasks replies. An upload-time scan marks
+  personal-data columns, whose values are then masked exactly. If masking fails, nothing
+  is sent (the answer fails with `privacy_unavailable`).
+- **Evidence:** each answer stores counts by type (never values) and each tool output as
+  the model saw it; a `privacy.masked` audit event is written per answer, and
+  `GET /api/v1/privacy/stats` totals them for workspace admins.
+- **Settings:** `BELLA_PRIVACY_ENABLED` (default on), `BELLA_PRIVACY_SPACY_MODEL`,
+  `BELLA_PRIVACY_SCORE_THRESHOLD`. The model adds about 0.7 GB to the image and about
+  0.5 GB to each worker's memory.
+
 ### Export and administration
 
 - **Export.** `GET /api/v1/conversations/{id}/export?format=html|docx` downloads a

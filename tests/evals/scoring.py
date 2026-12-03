@@ -5,7 +5,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from tests.evals.cases import EvalCase, Expect
+from tests.evals.model import EvalCase, Expect
 
 _MULTIPLIERS = {
     "thousand": 1e3,

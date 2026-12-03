@@ -1,46 +1,22 @@
 """The evaluation cases: questions with known answers over the files in ``data/``.
 
-Expected values are constants (the golden answers). ``tests/test_eval_cases.py`` recomputes
-them from the data in the regular test suite, so they cannot drift from the files.
+Expected values are constants (the golden answers). ``tests/test_eval_cases.py`` and
+``tests/test_eval_domains.py`` recompute them from the data in the regular test suite, so
+they cannot drift from the files. The core cases are here; each business domain (finance,
+HR, operations, marketing, retail, insurance) defines its own in ``domains/``.
 """
 
-from dataclasses import dataclass, field
+from tests.evals.domains import finance, hr, insurance, marketing, operations, retail
+from tests.evals.model import EvalCase, Expect
 
-
-@dataclass(frozen=True, slots=True)
-class Expect:
-    """A number the answer must contain.
-
-    ``unit`` is what one of ``value`` is worth in absolute terms (1e6 for data in
-    millions), so "2,616,621" and "2.62 trillion" both match 2,616,621 with unit 1e6.
-    """
-
-    value: float
-    rel_tol: float = 0.005
-    unit: float = 1.0
-
-
-@dataclass(frozen=True, slots=True)
-class EvalCase:
-    id: str
-    question: str
-    datasets: tuple[str, ...]
-    expect: tuple[Expect, ...] = ()
-    must_include: tuple[str, ...] = ()
-    """Regexes (case-insensitive) that must all appear in the answer."""
-    must_not_include: tuple[str, ...] = ()
-    expect_chart: bool = False
-    expect_interactive_chart: bool = False
-    """At least one chart must be an interactive Vega-Lite chart (from show_chart)."""
-    settings: dict[str, object] = field(default_factory=dict)
-    """Overrides for this case, e.g. a lower eager-load threshold."""
-
+DOMAINS = (finance, hr, operations, marketing, retail, insurance)
 
 STATS_NZ = "annual-balance-sheets-2007-2025-provisional.csv"
 
-CASES: tuple[EvalCase, ...] = (
+CORE: tuple[EvalCase, ...] = (
     EvalCase(
         id="stats-nz-household-net-worth",
+        level="basic",
         question="What was household net worth in 2007 and 2025?",
         datasets=(STATS_NZ,),
         expect=(Expect(949_278, unit=1e6), Expect(2_616_621, unit=1e6)),
@@ -74,6 +50,7 @@ CASES: tuple[EvalCase, ...] = (
     ),
     EvalCase(
         id="latin1-city-names",
+        level="basic",
         question="Which city has the most employed people, and how many?",
         datasets=("employment.csv",),
         expect=(Expect(6_120_800),),
@@ -103,12 +80,14 @@ CASES: tuple[EvalCase, ...] = (
     ),
     EvalCase(
         id="chart-on-request",
+        level="basic",
         question="Plot North region sales by year as a line chart.",
         datasets=("regional_sales.csv",),
         expect_chart=True,
     ),
     EvalCase(
         id="interactive-bar-chart",
+        level="basic",
         question="Chart total 2023 sales by region so I can compare them.",
         datasets=("regional_sales.csv",),
         # North 1429, South 1299, West 1609; East 2023 is suppressed (".."). The chart
@@ -129,3 +108,5 @@ CASES: tuple[EvalCase, ...] = (
         ),
     ),
 )
+
+CASES: tuple[EvalCase, ...] = CORE + tuple(case for domain in DOMAINS for case in domain.CASES)

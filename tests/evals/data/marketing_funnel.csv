@@ -1,0 +1,5 @@
+channel,device,sessions,conversions
+Search,Desktop,1000,100
+Search,Mobile,4000,120
+Social,Desktop,4000,360
+Social,Mobile,1000,25

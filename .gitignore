@@ -14,3 +14,4 @@ web/e2e/screenshots/
 web/test-results/
 web/playwright-report/
 .coda/
+evals-runs/

@@ -5,7 +5,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from tests.evals.cases import CASES, STATS_NZ, EvalCase, Expect
+from tests.evals.cases import CASES, STATS_NZ
+from tests.evals.model import EvalCase, Expect
 from tests.evals.run import write_reports
 from tests.evals.scoring import mentions, numbers_in, score
 

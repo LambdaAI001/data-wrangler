@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from tests.evals.cases import DOMAINS
+
 DATA = Path(__file__).with_name("data")
 
 
@@ -80,6 +82,8 @@ def main() -> None:
             frame.to_excel(writer, sheet_name=sheet, index=False)
     prices().to_csv(DATA / "prices.csv", index=False)
     big_events().to_parquet(DATA / "events.parquet", index=False)
+    for domain in DOMAINS:
+        domain.write(DATA)
     print(f"wrote {sorted(p.name for p in DATA.iterdir())}")
 
 

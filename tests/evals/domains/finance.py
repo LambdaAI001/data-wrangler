@@ -77,7 +77,8 @@ CASES: tuple[EvalCase, ...] = (
         datasets=(LEDGER,),
         expect=(Expect(17_450_246.54, rel_tol=0.001),),
         must_include=(r"duplicat",),
-        must_not_include=(r"18[,\s]?917[,\s]?5\d\d", r"18\.9\d?\s*(m|million)"),
+        # Quoting the raw 18.9M total for contrast is fine (good answers do); the
+        # answer must give the de-duplicated total and name the duplicates.
     ),
     EvalCase(
         id="finance-gross-margin-by-line",

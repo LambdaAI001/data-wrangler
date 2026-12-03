@@ -127,17 +127,24 @@ async def run_case(
         return None
 
     started = time.perf_counter()
+    problem: str | None = None
     try:
-        outcome = await agent.answer(
-            case.question, history=[], datasets=datasets, record_artifact=record, emit=emit
-        )
+        # The same limit the app puts on a turn: a stuck answer fails, never blocks the run.
+        with anyio.fail_after(settings.agent_run_timeout_s):
+            outcome = await agent.answer(
+                case.question, history=[], datasets=datasets, record_artifact=record, emit=emit
+            )
     except AgentUnavailableError as exc:
+        problem = f"LLM unavailable: {exc.message}"
+    except TimeoutError:
+        problem = f"no answer within {settings.agent_run_timeout_s:.0f}s"
+    if problem is not None:
         return CaseResult(
             case.id,
             case.level,
             case.domain,
             False,
-            [f"LLM unavailable: {exc.message}"],
+            [problem],
             0,
             0,
             0,

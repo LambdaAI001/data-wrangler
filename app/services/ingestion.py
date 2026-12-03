@@ -208,7 +208,9 @@ def _convert_with_duckdb(
                 con.execute(f"CREATE OR REPLACE TABLE src AS SELECT * FROM read_json_auto({path})")
             case FileFormat.PARQUET:
                 con.execute(f"CREATE OR REPLACE VIEW src AS SELECT * FROM read_parquet({path})")
-        columns = [row[0] for row in con.execute("DESCRIBE src").fetchall()]
+        described = con.execute("DESCRIBE src").fetchall()
+        columns = [row[0] for row in described]
+        types = [str(row[1]).upper() for row in described]
         (rows,) = con.execute("SELECT count(*) FROM src").fetchall()[0]
     except IngestionError:
         raise
@@ -218,8 +220,8 @@ def _convert_with_duckdb(
         raise IngestionError("The file contains no data.")
 
     selection = ", ".join(
-        f"{_ident(old)} AS {_ident(new)}"
-        for old, new in zip(columns, unique_names(columns), strict=True)
+        f"{_column_expr(old, type_)} AS {_ident(new)}"
+        for old, new, type_ in zip(columns, unique_names(columns), types, strict=True)
     )
     output = output_dir / "table_0.parquet"
     con.execute(
@@ -227,6 +229,15 @@ def _convert_with_duckdb(
         "(FORMAT parquet, COMPRESSION zstd)"
     )
     return output
+
+
+def _column_expr(name: str, duckdb_type: str) -> str:
+    """Select a column for Parquet. DATE becomes TIMESTAMP: Parquet dates load in pandas as
+    generic objects, while timestamps load as datetime64 columns that charts and date
+    arithmetic understand."""
+    if duckdb_type == "DATE":
+        return f"CAST({_ident(name)} AS TIMESTAMP)"
+    return _ident(name)
 
 
 def _load_csv(con: duckdb.DuckDBPyConnection, path: str) -> None:

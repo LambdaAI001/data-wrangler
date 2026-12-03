@@ -271,3 +271,16 @@ def test_profile_is_json_safe(tmp_path: Path) -> None:
 
     text = json.dumps(table.profile, allow_nan=False)  # raises if NaN/inf slipped through
     assert "2020-01-01" in text
+
+
+def test_csv_dates_become_datetime_columns(tmp_path: Path) -> None:
+    data = b"date,region,sales\n2024-01-01,North,10\n2024-02-01,South,12\n"
+
+    [table] = _tables(tmp_path, "d.csv", data, FileFormat.CSV)
+    frame = pd.read_parquet(table.parquet_path)
+
+    assert pd.api.types.is_datetime64_any_dtype(frame["date"])
+    assert frame["date"].iloc[1] == pd.Timestamp("2024-02-01")
+    dtypes = {c["name"]: c["dtype"] for c in table.profile["columns"]}
+    assert dtypes["date"].startswith("datetime64")
+    assert dtypes["region"] in {"str", "object"}

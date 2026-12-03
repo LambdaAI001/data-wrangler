@@ -32,7 +32,7 @@ test("charts render under a CSP without unsafe-eval", async ({ page, consoleLog 
     });
   });
   await page.goto(`/chat/${conversationId}`);
-  await expect(page.getByRole("button", { name: "Verified by code" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Verified by code" }).last()).toBeVisible();
   const chart = page.locator(".vega-embed[role=graphics-document]").locator("svg, canvas").first();
   await expect(chart).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".vega-embed svg .mark-line path, .vega-embed svg .mark-symbol path").first()).toBeAttached();

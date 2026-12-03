@@ -211,27 +211,31 @@ test("the saved answer shows its code, chart and results panel", async ({ page }
   const { conversationId } = JSON.parse(readFileSync(stateFile, "utf8")) as { conversationId: string };
   await signIn(page, "alice", `/chat/${conversationId}`);
   await expect(page).toHaveURL(new RegExp(`/chat/${conversationId}$`));
-  await expect(page.getByRole("button", { name: "Verified by code" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Verified by code" }).last()).toBeVisible();
 
   // Sources: the dataset the code read, linking to its page.
-  await expect(page.getByLabel("Sources").getByRole("link", { name: new RegExp(DATASET_NAME) })).toBeVisible();
+  await expect(page.getByLabel("Sources").last().getByRole("link", { name: new RegExp(DATASET_NAME) })).toBeVisible();
   // Related: the follow-up questions saved with the answer.
   const related = page.getByRole("region", { name: "Related questions" });
   await expect(related).toBeVisible();
   expect(await related.getByRole("button").count()).toBeGreaterThan(0);
-  // Feedback: a thumbs-up is saved, survives a reload, and can be undone.
-  const helpful = page.getByRole("button", { name: "Helpful", exact: true });
-  await helpful.click();
-  await expect(page.getByRole("button", { name: "Helpful (click to undo)" })).toHaveAttribute("aria-pressed", "true");
+  // Feedback on the latest answer: a thumbs-up is saved, survives a reload, and can be
+  // undone. (People may have used this conversation since, so start from "not rated".)
+  const thumbUp = () => page.getByRole("button", { name: /^Helpful/ }).last();
+  if ((await thumbUp().getAttribute("aria-pressed")) === "true") {
+    await thumbUp().click();
+    await expect(thumbUp()).toHaveAttribute("aria-pressed", "false");
+  }
+  await thumbUp().click();
+  await expect(thumbUp()).toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  const undo = page.getByRole("button", { name: "Helpful (click to undo)" });
-  await expect(undo).toHaveAttribute("aria-pressed", "true");
-  await undo.click();
-  await expect(page.getByRole("button", { name: "Helpful", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await expect(thumbUp()).toHaveAttribute("aria-pressed", "true");
+  await thumbUp().click();
+  await expect(thumbUp()).toHaveAttribute("aria-pressed", "false");
 
   // The step timeline (collapsed for a saved answer) shows the code that ran.
-  await page.getByRole("button", { name: /^Worked through \d+ steps?/ }).click();
-  const steps = page.getByRole("list", { name: "Steps" });
+  await page.getByRole("button", { name: /^Worked through \d+ steps?/ }).last().click();
+  const steps = page.getByRole("list", { name: "Steps" }).last();
   await expect(steps).toBeVisible();
   await steps.getByRole("button", { name: /Ran code|Built a chart/ }).first().click();
   await expect(steps.locator("pre").first()).toBeVisible({ timeout: 15_000 });
@@ -241,7 +245,7 @@ test("the saved answer shows its code, chart and results panel", async ({ page }
   await expect(chart).toBeVisible({ timeout: 30_000 });
 
   // The results panel opens from the verified badge (Code tab), and shows the chart too.
-  await page.getByRole("button", { name: "Verified by code" }).click();
+  await page.getByRole("button", { name: "Verified by code" }).last().click();
   const panel = page.getByRole("complementary", { name: "Results" });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("tab", { name: "Code", selected: true })).toBeVisible();

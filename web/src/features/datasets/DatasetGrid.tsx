@@ -20,7 +20,7 @@ import { useTheme } from "@/lib/theme";
 import { dtypeMeta, formatCell, gridColumnWidth } from "./format";
 
 // Canvas colours can't read CSS variables, so these mirror the theme tokens in styles.css.
-const FONT = '"Geist Variable", ui-sans-serif, system-ui, sans-serif';
+const FONT = '"Inter Variable", ui-sans-serif, system-ui, sans-serif';
 
 const LIGHT: Partial<Theme> = {
   accentColor: "#0049ad",

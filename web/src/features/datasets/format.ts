@@ -171,7 +171,7 @@ export function formatCell(value: unknown): string {
 }
 
 /**
- * Grid column width in px from the header and the longest sample value (13px Geist averages
+ * Grid column width in px from the header and the longest sample value (13px Inter averages
  * about 7.5px a character), so short columns stay compact and dates are not clipped.
  */
 export function gridColumnWidth(name: string, values: readonly unknown[]): number {

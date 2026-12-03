@@ -83,7 +83,7 @@ export function chartTheme(mode: "light" | "dark", colors: string[]): ChartTheme
 
 /** Vega config: brand categorical range, transparent background, app font, quiet axes. */
 export function vegaConfig(theme: ChartTheme): Record<string, unknown> {
-  const font = "Geist Variable, ui-sans-serif, system-ui, sans-serif";
+  const font = "Inter Variable, ui-sans-serif, system-ui, sans-serif";
   return {
     background: "transparent",
     font,

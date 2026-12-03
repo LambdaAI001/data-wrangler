@@ -59,7 +59,7 @@ Tailwind colours (`bg-primary`, `text-muted-foreground`, `border-border`, ...).
 | `sidebar-*` | Sidebar surface, text, active item, border, ring. |
 | `radius` | Base corner radius (0.625rem); `rounded-sm` .. `rounded-4xl` scale from it. |
 
-Fonts: Geist Variable (`font-sans`, also `font-heading`) and Geist Mono Variable
+Fonts: Inter Variable with optical sizing (`font-sans`, also `font-heading`; a free lookalike of Perplexity's FK Grotesk Neue) and Geist Mono Variable
 (`font-mono`), self-hosted via `@fontsource-variable`.
 
 Every text/background token pair meets WCAG AA (4.5:1) in both modes, and every chart colour

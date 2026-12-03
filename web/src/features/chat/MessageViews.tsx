@@ -12,7 +12,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { downloadFile } from "@/api/client";
-import type { Message as ApiMessage } from "@/api/types";
+import type { Message as ApiMessage, Feedback } from "@/api/types";
 import {
   Message,
   MessageAction,
@@ -30,11 +30,13 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
+import { FeedbackActions, RelatedQuestions, SourcesRow, type SourceDataset } from "./AnswerExtras";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { BellaAvatar } from "./Mascot";
 import { useOpenPanel, type PanelTab } from "./panel";
 import { StepTimeline } from "./StepTimeline";
 import {
+  datasetsUsed,
   formatDuration,
   isVerifiedMessage,
   stepsFromMessage,
@@ -208,6 +210,14 @@ export interface AssistantTurnProps {
   placeholder?: React.ReactNode;
   /** Ask the same question again (shown on the latest answer only). */
   onRewrite?: () => void;
+  /** The saved answer's id, for feedback (absent until the answer is saved). */
+  messageId?: string | null;
+  feedback?: Feedback | null;
+  /** Suggested next questions (shown when `onAsk` is given: the latest answer). */
+  followUps?: readonly string[];
+  onAsk?: (question: string) => void;
+  /** Datasets the answer's code used. */
+  sources?: readonly SourceDataset[];
 }
 
 /** One answer from Bella: step timeline, the answer, its charts and a footer. */
@@ -225,6 +235,11 @@ export function AssistantTurn({
   error = null,
   placeholder,
   onRewrite,
+  messageId = null,
+  feedback = null,
+  followUps = [],
+  onAsk,
+  sources = [],
 }: AssistantTurnProps) {
   const openPanel = useOpenPanel();
   const steps = entries.filter((e): e is Step => e.kind === "step");
@@ -251,6 +266,7 @@ export function AssistantTurn({
           elapsedMs={elapsedMs}
           onOpen={(callId, tab) => open(tab, { callId })}
         />
+        <SourcesRow datasets={sources} />
         {error ? (
           <div
             role="alert"
@@ -298,6 +314,9 @@ export function AssistantTurn({
                   <RotateCcwIcon />
                 </MessageAction>
               )}
+              {messageId && (
+                <FeedbackActions conversationId={conversationId} messageId={messageId} initial={feedback} />
+              )}
               <CopyAction text={content} />
               <DropdownMenu>
                 <Tooltip>
@@ -318,6 +337,7 @@ export function AssistantTurn({
             </MessageActions>
           </div>
         )}
+        {finished && !error && content && onAsk && <RelatedQuestions questions={followUps} onAsk={onAsk} />}
       </div>
     </Message>
   );
@@ -328,23 +348,34 @@ export function SavedAssistantMessage({
   message,
   conversationId,
   onRewrite,
+  onAsk,
+  datasets = [],
 }: {
   message: ApiMessage;
   conversationId: string;
   onRewrite?: () => void;
+  /** Given for the latest answer: shows its related questions. */
+  onAsk?: (question: string) => void;
+  datasets?: readonly SourceDataset[];
 }) {
+  const entries = stepsFromMessage(message);
   const artifacts: ArtifactRef[] = message.artifact_ids.map((id) => ({ id, callId: null }));
   return (
     <AssistantTurn
       panelKey={message.id}
       conversationId={conversationId}
-      entries={stepsFromMessage(message)}
+      entries={entries}
       artifacts={artifacts}
       content={message.content}
       elapsedMs={message.latency_ms ?? undefined}
       verified={isVerifiedMessage(message)}
       error={message.error_message}
       onRewrite={onRewrite}
+      messageId={message.id}
+      feedback={message.feedback ?? null}
+      followUps={message.follow_ups ?? []}
+      onAsk={onAsk}
+      sources={datasetsUsed(entries, datasets)}
       meta={{
         model: message.model,
         promptTokens: message.prompt_tokens,

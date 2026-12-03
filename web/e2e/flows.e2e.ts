@@ -213,6 +213,22 @@ test("the saved answer shows its code, chart and results panel", async ({ page }
   await expect(page).toHaveURL(new RegExp(`/chat/${conversationId}$`));
   await expect(page.getByRole("button", { name: "Verified by code" })).toBeVisible();
 
+  // Sources: the dataset the code read, linking to its page.
+  await expect(page.getByLabel("Sources").getByRole("link", { name: new RegExp(DATASET_NAME) })).toBeVisible();
+  // Related: the follow-up questions saved with the answer.
+  const related = page.getByRole("region", { name: "Related questions" });
+  await expect(related).toBeVisible();
+  expect(await related.getByRole("button").count()).toBeGreaterThan(0);
+  // Feedback: a thumbs-up is saved, survives a reload, and can be undone.
+  const helpful = page.getByRole("button", { name: "Helpful", exact: true });
+  await helpful.click();
+  await expect(page.getByRole("button", { name: "Helpful (click to undo)" })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  const undo = page.getByRole("button", { name: "Helpful (click to undo)" });
+  await expect(undo).toHaveAttribute("aria-pressed", "true");
+  await undo.click();
+  await expect(page.getByRole("button", { name: "Helpful", exact: true })).toHaveAttribute("aria-pressed", "false");
+
   // The step timeline (collapsed for a saved answer) shows the code that ran.
   await page.getByRole("button", { name: /^Worked through \d+ steps?/ }).click();
   const steps = page.getByRole("list", { name: "Steps" });

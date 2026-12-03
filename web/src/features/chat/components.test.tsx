@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router";
 import { configureClient } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
+import { RelatedQuestions, SourcesRow } from "./AnswerExtras";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { Composer } from "./Composer";
 import { AssistantTurn, formatMeta } from "./MessageViews";
@@ -169,3 +170,19 @@ describe("ArtifactViewer", () => {
   });
 });
 
+
+describe("answer extras", () => {
+  it("asks a related question when it is clicked", () => {
+    const onAsk = vi.fn();
+    wrap(<RelatedQuestions questions={["Which region grew fastest?", "Show 2024 only"]} onAsk={onAsk} />);
+    fireEvent.click(screen.getByRole("button", { name: /Which region grew fastest/ }));
+    expect(onAsk).toHaveBeenCalledWith("Which region grew fastest?");
+  });
+
+  it("links each source to its dataset and hides when there are none", () => {
+    const { container } = wrap(<SourcesRow datasets={[]} />);
+    expect(container).toBeEmptyDOMElement();
+    wrap(<SourcesRow datasets={[{ id: "d1", name: "e2e_regional_sales" }]} />);
+    expect(screen.getByRole("link", { name: /e2e_regional_sales/ })).toHaveAttribute("href", "/datasets/d1");
+  });
+});

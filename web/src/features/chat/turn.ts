@@ -57,6 +57,8 @@ export interface LiveTurn {
   artifacts: ArtifactRef[];
   answer: AnswerInfo | null;
   error: string | null;
+  /** Suggested next questions, sent after the answer. */
+  followUps: string[];
   done: boolean;
 }
 
@@ -70,6 +72,7 @@ export function newLiveTurn(question: string, startedAt: number): LiveTurn {
     artifacts: [],
     answer: null,
     error: null,
+    followUps: [],
     done: false,
   };
 }
@@ -160,6 +163,10 @@ export function applyEvent(turn: LiveTurn, { event, data }: StreamEvent): LiveTu
     }
     case "error":
       return { ...turn, draft: "", error: str(data.message) || "Something went wrong." };
+    case "follow_ups": {
+      const questions = Array.isArray(data.questions) ? data.questions.map(String).filter(Boolean) : [];
+      return { ...turn, followUps: questions.slice(0, 3) };
+    }
     case "done":
       return { ...turn, done: true };
     default:
@@ -242,4 +249,27 @@ export function timelineSummary(steps: readonly Step[], live: boolean, elapsedMs
   if (live) return steps.length === 0 ? "Thinking" : "Working";
   const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
   return elapsedMs !== undefined ? `Worked through ${count} in ${formatDuration(elapsedMs)}` : `Worked through ${count}`;
+}
+
+/** The Python variable the agent gives a dataset (``df_`` + its name in snake case). */
+export function datasetVariable(name: string): string {
+  const slug = name.replace(/[^0-9a-zA-Z]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+  return `df_${slug || "data"}`;
+}
+
+/**
+ * The datasets an answer's code actually used: those whose variable (or a de-duplicated
+ * ``_2``-style variant) appears in a successful run_python call. Order follows `datasets`.
+ */
+export function datasetsUsed<T extends { name: string }>(
+  steps: readonly TimelineEntry[],
+  datasets: readonly T[],
+): T[] {
+  const code = steps
+    .filter((e): e is Step => e.kind === "step" && e.tool === "run_python" && e.status === "done")
+    .map((e) => (typeof e.args.code === "string" ? e.args.code : ""))
+    .join("\n");
+  if (!code) return [];
+  // Variables are only letters, digits and underscores, so they need no regex escaping.
+  return datasets.filter((d) => new RegExp(`\\b${datasetVariable(d.name)}(?:_\\d+)?\\b`).test(code));
 }

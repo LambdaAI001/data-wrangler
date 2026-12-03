@@ -91,7 +91,16 @@ export interface Message {
   cost_usd: string | null;
   error_message: string | null;
   artifact_ids: string[];
+  /** Suggested next questions (answers only; null when there are none). */
+  follow_ups?: string[] | null;
+  /** Your own rating of this answer. */
+  feedback?: Feedback | null;
   created_at: string;
+}
+
+export interface Feedback {
+  rating: 1 | -1;
+  comment: string | null;
 }
 
 export interface ConversationDetail {

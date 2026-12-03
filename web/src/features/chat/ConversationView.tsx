@@ -29,7 +29,7 @@ import { conversationTitle } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
 import { RobotIllustration, ThinkingIndicator } from "./Mascot";
 import { AssistantTurn, ExportMenuItems, SavedAssistantMessage, UserMessage } from "./MessageViews";
-import { describeStep, type LiveTurn, type Step } from "./turn";
+import { datasetsUsed, describeStep, type LiveTurn, type Step } from "./turn";
 import { useTurn } from "./useTurn";
 
 const AWAIT_POLL_MS = 3000;
@@ -179,6 +179,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
   );
   const restricted = (conversation?.dataset_ids.length ?? 0) > 0;
   const busy = live !== null;
+  const ask = (question: string) => void turn.send(question);
   /** Rewrite is offered on the latest answer only, and not while another answer is running. */
   const rewriteFor = (list: Message[], index: number): (() => void) | undefined => {
     if (busy || index !== list.length - 1) return undefined;
@@ -244,10 +245,12 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
                   message={message}
                   conversationId={id}
                   onRewrite={rewriteFor(saved, index)}
+                  onAsk={!busy && index === saved.length - 1 ? ask : undefined}
+                  datasets={datasets.data ?? []}
                 />
               ),
             )}
-            {live && <LiveTurnView turn={live} conversationId={id} />}
+            {live && <LiveTurnView turn={live} conversationId={id} datasets={datasets.data ?? []} />}
             {awaiting && (
               <div className="pl-12">
                 <ThinkingIndicator label="Bella is still writing this answer" />
@@ -282,7 +285,15 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
   );
 }
 
-function LiveTurnView({ turn, conversationId }: { turn: LiveTurn; conversationId: string }) {
+function LiveTurnView({
+  turn,
+  conversationId,
+  datasets,
+}: {
+  turn: LiveTurn;
+  conversationId: string;
+  datasets: readonly Dataset[];
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (turn.done || turn.answer) return;
@@ -318,6 +329,9 @@ function LiveTurnView({ turn, conversationId }: { turn: LiveTurn; conversationId
             : null
         }
         placeholder={working ? <ThinkingIndicator label={activityLabel(turn)} /> : null}
+        messageId={turn.answer?.messageId ?? null}
+        followUps={turn.followUps}
+        sources={datasetsUsed(turn.timeline, datasets)}
       />
     </>
   );

@@ -4,7 +4,7 @@ import { conversationTitle, groupConversations } from "./conversation-groups";
 import { buildQuestion, filterMentionOptions, findMentionQuery, removeMentionQuery } from "./mentions";
 import { codeSteps, focusFirst } from "./panel";
 import { columnKind, GENERIC_SUGGESTIONS, questionsFor, suggestQuestions } from "./suggestions";
-import type { Step } from "./turn";
+import { applyEvent, datasetsUsed, datasetVariable, newLiveTurn, type Step } from "./turn";
 import { isAcceptedFile, uploadState } from "./uploads";
 import { chartTheme, containsUrlKey, FALLBACK_CHART_COLORS, readChartColors, vegaConfig } from "./vega-spec";
 
@@ -187,5 +187,47 @@ describe("uploads", () => {
     expect(uploadState([d("ready"), d("processing")])).toBe("processing");
     expect(uploadState([d("ready"), d("ready")])).toBe("ready");
     expect(uploadState([d("ready"), d("failed")])).toBe("failed");
+  });
+});
+
+describe("sources and follow-ups", () => {
+  const step = (code: string, status: Step["status"] = "done"): Step => ({
+    kind: "step",
+    callId: code,
+    tool: "run_python",
+    args: { code },
+    status,
+  });
+  const datasets = [
+    { id: "1", name: "annual-balance-sheets-2007-2025-provisional" },
+    { id: "2", name: "e2e_regional_sales" },
+    { id: "3", name: "Claims 2024" },
+  ];
+
+  it("names variables like the agent does", () => {
+    expect(datasetVariable("annual-balance-sheets-2007-2025-provisional")).toBe(
+      "df_annual_balance_sheets_2007_2025_provisional",
+    );
+    expect(datasetVariable("Claims 2024")).toBe("df_claims_2024");
+    expect(datasetVariable("***")).toBe("df_data");
+  });
+
+  it("lists only datasets that successful code used", () => {
+    const steps = [
+      step("df_e2e_regional_sales.groupby('region').sum()"),
+      step("sql('SELECT * FROM df_claims_2024_2')"),
+      step("df_annual_balance_sheets_2007_2025_provisional.head()", "failed"),
+    ];
+    expect(datasetsUsed(steps, datasets).map((d) => d.id)).toEqual(["2", "3"]);
+    expect(datasetsUsed([step("df_e2e_regional_salesX = 1")], datasets)).toEqual([]);
+    expect(datasetsUsed([], datasets)).toEqual([]);
+  });
+
+  it("keeps up to three follow-up questions from the stream", () => {
+    const turn = applyEvent(newLiveTurn("q", 0), {
+      event: "follow_ups",
+      data: { message_id: "m", questions: ["a?", "b?", "c?", "d?"] },
+    });
+    expect(turn.followUps).toEqual(["a?", "b?", "c?"]);
   });
 });

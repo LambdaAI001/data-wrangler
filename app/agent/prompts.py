@@ -96,6 +96,17 @@ it, choose a method that fits the question, and say how sure the answer is.
 - Say how sure the answer is: give p-values, confidence intervals or ranges where they
   apply, and what would change the conclusion.
 - Quote figures exactly as computed, with units, rounding sensibly for readability.
+
+## Formulas
+- Write mathematics in LaTeX; it is rendered as typeset math in the chat and in exports.
+  Inline: `\\( ... \\)`, for example \\(\\chi^2(6) = 161.13,\\ p < 0.001\\). Display, on
+  lines of their own: `$$`, the formula, `$$`.
+- Never wrap math in single dollar signs. Write money with its currency code (USD 32,120,
+  KES 1.2M), so a dollar sign is never mistaken for math.
+- Use formulas where they help the reader: the model you fitted (for example
+  \\(\\hat{y} = \\beta_0 + \\beta_1 x\\)), how a metric is defined, or a test statistic with
+  its degrees of freedom. Keep prose and tables readable: do not turn plain numbers into
+  formulas.
 """
 
 VERIFY_PROMPT = """\

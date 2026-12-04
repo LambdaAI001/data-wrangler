@@ -53,3 +53,20 @@ export function buildQuestion(text: string, mentioned: readonly string[]): strin
       : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `Using ${list}: ${question}`;
 }
+
+const HINT = /^Using (@.+?): ([\s\S]*)$/;
+
+/**
+ * A sent question split back into its dataset hint and the question itself, so the hint
+ * shows as chips (and stays out of titles) instead of as "Using @a and @b: …" text.
+ */
+export function splitQuestion(question: string): { datasets: string[]; text: string } {
+  const match = HINT.exec(question);
+  if (!match?.[1] || match[2] === undefined) return { datasets: [], text: question };
+  const datasets = match[1]
+    .slice(1)
+    .split(/(?:, | and )@/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return { datasets, text: match[2] };
+}

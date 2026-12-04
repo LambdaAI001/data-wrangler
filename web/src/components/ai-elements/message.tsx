@@ -25,6 +25,7 @@ import {
   useState,
 } from "react";
 import { safeStreamdownProps } from "@/lib/markdown";
+import { normalizeMath } from "@/lib/math";
 import { Streamdown } from "streamdown";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -319,15 +320,19 @@ export const MessageBranchPage = ({
 export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 
 export const MessageResponse = memo(
-  ({ className, ...props }: MessageResponseProps) => (
+  ({ className, children, ...props }: MessageResponseProps) => (
     <Streamdown
       className={cn(
         "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+        // Wide display formulas scroll sideways instead of overflowing the column.
+        "[&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-1",
         className
       )}
       {...props}
       {...safeStreamdownProps}
-    />
+    >
+      {typeof children === "string" ? normalizeMath(children) : children}
+    </Streamdown>
   ),
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&

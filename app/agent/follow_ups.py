@@ -20,6 +20,7 @@ logger = structlog.get_logger(__name__)
 
 MAX_FOLLOW_UPS = 3
 _MAX_CHARS = 140
+_MIN_WORDS = 3
 _ANSWER_CHARS = 4000  # enough context; keeps the call cheap
 
 _SYSTEM = """\
@@ -34,13 +35,20 @@ exactly 3 short follow-up questions the user is likely to ask next.
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)]|Q\d*[:.])\s*")
 
 
-def parse_follow_ups(text: str, question: str) -> list[str]:
-    """Clean model output into at most three distinct questions."""
+def parse_follow_ups(text: str, question: str, *, truncated: bool = False) -> list[str]:
+    """Clean model output into at most three distinct questions. ``truncated``: the
+    output hit the token limit, so its last line is unfinished."""
     seen = {question.strip().casefold()}
     out: list[str] = []
-    for line in text.splitlines():
+    lines = [line for line in text.splitlines() if line.strip()]
+    for number, line in enumerate(lines, start=1):
         candidate = _BULLET.sub("", line).strip().strip('"').strip()
-        if not candidate or len(candidate) > _MAX_CHARS or candidate.endswith(":"):
+        if len(candidate) > _MAX_CHARS or candidate.endswith(":"):
+            continue
+        if truncated and number == len(lines):
+            continue
+        # A fragment ("In which") is never a suggestion, even when the cut went unreported.
+        if len(candidate.split()) < _MIN_WORDS and not candidate.endswith("?"):
             continue
         key = candidate.casefold()
         if key in seen:
@@ -50,6 +58,10 @@ def parse_follow_ups(text: str, question: str) -> list[str]:
         if len(out) == MAX_FOLLOW_UPS:
             break
     return out
+
+
+def _cut_off(replies: list[ChatMessage]) -> bool:
+    return bool(replies) and replies[0].meta.get("finish_reason") == "length"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,13 +97,14 @@ class FollowUpSuggester:
         generator = PrivacyGuard(self._generator, vault) if vault else self._generator
         result = await generator.run_async(  # type: ignore[attr-defined]
             messages=[ChatMessage.from_system(_SYSTEM), ChatMessage.from_user(prompt)],
-            generation_kwargs={"max_tokens": 400, "temperature": 0.4},
+            # Thinking models count their reasoning in this limit: leave room for it.
+            generation_kwargs={"max_tokens": 2048, "temperature": 0.4},
         )
         replies: list[ChatMessage] = result.get("replies") or []
         text = replies[0].text if replies and replies[0].text else ""
         model = replies[0].meta.get("model") if replies else None
         return FollowUps(
-            questions=parse_follow_ups(text, question),
+            questions=parse_follow_ups(text, question, truncated=_cut_off(replies)),
             usage=TokenUsage.of_replies(replies),
             model=model if isinstance(model, str) and model else None,
         )

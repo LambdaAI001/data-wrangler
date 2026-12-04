@@ -1,8 +1,9 @@
 /** Messages in a conversation: the user's question and Bella's answer. */
-import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
+import { AlertTriangleIcon, AtSignIcon, RotateCcwIcon } from "lucide-react";
 
 import type { Message as ApiMessage, Feedback, PrivacySummary, ReviewInfo } from "@/api/types";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PrivacyProvider } from "@/features/privacy/PrivacyContext";
 import { cn } from "@/lib/utils";
@@ -11,6 +12,7 @@ import { RelatedQuestions, SourcesRow, type SourceDataset } from "./AnswerExtras
 import { AnswerFooter, type AnswerMeta } from "./AnswerFooter";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { BellaAvatar } from "./Mascot";
+import { splitQuestion } from "./mentions";
 import { useOpenPanel, type PanelTab } from "./panel";
 import { StepTimeline } from "./StepTimeline";
 import {
@@ -25,10 +27,23 @@ import {
 export { ExportMenuItems, formatMeta, type AnswerMeta } from "./AnswerFooter";
 
 export function UserMessage({ content }: { content: string }) {
+  const { datasets, text } = splitQuestion(content);
   return (
     <Message from="user" className="max-w-[min(85%,42rem)]">
+      {datasets.length > 0 && (
+        <ul className="m-0 flex list-none flex-wrap justify-end gap-1 p-0" aria-label="Datasets mentioned">
+          {datasets.map((name) => (
+            <li key={name}>
+              <Badge variant="outline" className="gap-1 rounded-md bg-background font-normal text-muted-foreground">
+                <AtSignIcon aria-hidden="true" />
+                {name}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
       <MessageContent className="rounded-2xl bg-primary/8 whitespace-pre-wrap group-[.is-user]:bg-primary/8 dark:group-[.is-user]:bg-primary/15">
-        {content}
+        {text}
       </MessageContent>
     </Message>
   );

@@ -15,7 +15,9 @@ dependencies = [
     "google-genai-haystack>=8.0.1",
     "haystack-ai>=3.5.0",
     "httpx>=0.29.0",
+    "latex2mathml>=3.81.1",
     "lifelines>=0.30.0",
+    "lxml>=6.2.1",
     "markdown-it-py>=4.3.0",
     "matplotlib>=3.11.2",
     "nvidia-haystack>=3.0.2",
@@ -81,7 +83,7 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = [
     "aioboto3.*", "botocore.*", "pyarrow.*", "pymysql.*", "pymssql.*",
-    "lifelines.*", "scipy.*", "sklearn.*", "statsmodels.*",
+    "lifelines.*", "scipy.*", "sklearn.*", "statsmodels.*", "lxml.*", "latex2mathml.*",
 ]
 ignore_missing_imports = true
 

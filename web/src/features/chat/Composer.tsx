@@ -39,6 +39,11 @@ export interface ComposerProps {
   onStop?: () => void;
   /** Datasets the @ menu offers. */
   mentionOptions: readonly MentionOption[];
+  /** The dataset chips, when the page owns them (the welcome screen's dataset scope). */
+  mentions?: readonly MentionOption[];
+  onMentionsChange?: (mentions: MentionOption[]) => void;
+  /** Prefix the question with the chips ("Using @a: …"). Off when the chips set the scope. */
+  mentionsAsHint?: boolean;
   /** Called once for each uploaded dataset that finishes processing. */
   onDatasetReady?: (dataset: Dataset) => void;
   /** Add a newly ready upload as an @ hint (when the conversation may use any dataset). */
@@ -59,6 +64,9 @@ export function Composer({
   busy,
   onStop,
   mentionOptions,
+  mentions: controlledMentions,
+  onMentionsChange,
+  mentionsAsHint = true,
   onDatasetReady,
   mentionUploads = false,
   uploadNote,
@@ -68,15 +76,29 @@ export function Composer({
   className,
 }: ComposerProps) {
   const [text, setText] = useState("");
-  const [mentions, setMentions] = useState<MentionOption[]>([]);
+  const [ownMentions, setOwnMentions] = useState<MentionOption[]>([]);
+  const mentions = controlledMentions ?? ownMentions;
+  const mentionsRef = useRef(mentions);
+  mentionsRef.current = mentions;
+  const setMentions = useCallback(
+    (update: (list: MentionOption[]) => MentionOption[]) => {
+      const next = update([...mentionsRef.current]);
+      if (onMentionsChange) onMentionsChange(next);
+      else setOwnMentions(next);
+    },
+    [onMentionsChange],
+  );
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
 
-  const addMention = useCallback((option: MentionOption) => {
-    setMentions((list) => (list.some((m) => m.id === option.id) ? list : [...list, option]));
-  }, []);
+  const addMention = useCallback(
+    (option: MentionOption) => {
+      setMentions((list) => (list.some((m) => m.id === option.id) ? list : [...list, option]));
+    },
+    [setMentions],
+  );
   const menu = useMentionMenu({ text, setText, options: mentionOptions, textareaRef, onChoose: addMention });
   const { uploads, upload, dismiss } = useDatasetUploads((dataset) => {
     if (mentionUploads) addMention({ id: dataset.id, name: dataset.name });
@@ -91,11 +113,11 @@ export function Composer({
 
   function send() {
     if (busy) return;
-    const question = buildQuestion(text, mentions.map((m) => m.name));
+    const question = mentionsAsHint ? buildQuestion(text, mentions.map((m) => m.name)) : text.trim();
     if (!question) return;
     onSend(question);
     setText("");
-    setMentions([]);
+    if (mentionsAsHint) setMentions(() => []);
     menu.close();
   }
 

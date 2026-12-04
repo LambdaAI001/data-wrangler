@@ -126,8 +126,8 @@ export function DatasetDetailPage() {
         actions={
           <>
             {d.status === "ready" && (
-              <Button asChild variant="outline">
-                <Link to="/chat">
+              <Button asChild>
+                <Link to={`/chat?datasets=${d.id}`}>
                   <MessageSquarePlusIcon data-icon="inline-start" />
                   Ask about it
                 </Link>

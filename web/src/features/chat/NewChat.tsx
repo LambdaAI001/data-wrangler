@@ -1,8 +1,8 @@
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, DatabaseIcon, SparklesIcon } from "lucide-react";
 import { motion } from "motion/react";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import { api } from "@/api/client";
@@ -28,8 +28,20 @@ export function NewChat() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const datasets = useReadyDatasets();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [params, setParams] = useSearchParams();
+  // "Ask about it" links here as /chat?datasets=<id>,<id>: those datasets start selected.
+  const [selected, setSelected] = useState<string[]>(() =>
+    (params.get("datasets") ?? "").split(",").filter(Boolean),
+  );
+  useEffect(() => {
+    if (params.has("datasets")) setParams({}, { replace: true });
+  }, [params, setParams]);
   const ready = datasets.data ?? [];
+  // The chips in the composer are the selection: picking a pill adds one, removing one unpicks.
+  const chips = selected.flatMap((id) => {
+    const d = ready.find((x) => x.id === id);
+    return d ? [{ id: d.id, name: d.name }] : [];
+  });
   const scope = selected.length > 0 ? ready.filter((d) => selected.includes(d.id)) : ready;
 
   const profileIds = scope.slice(0, PROFILE_LIMIT).map((d) => d.id);
@@ -100,12 +112,23 @@ export function NewChat() {
             <Composer
               onSend={start}
               busy={create.isPending}
-              mentionOptions={scope}
+              mentionOptions={ready}
+              mentions={chips}
+              onMentionsChange={(list) => setSelected(list.map((m) => m.id))}
+              mentionsAsHint={false}
               onDatasetReady={(dataset) => {
                 setSelected((list) => (list.includes(dataset.id) ? list : [...list, dataset.id]));
                 toast.success(`${dataset.name} is ready`, { description: "It is selected for this chat." });
               }}
-              placeholder={ready.length ? "Ask about your data, or type @ to mention a dataset…" : "Drop a file here to get started, or ask a question…"}
+              placeholder={
+                chips.length === 1
+                  ? `Ask about ${chips[0]?.name}…`
+                  : chips.length > 1
+                    ? `Ask about these ${chips.length} datasets…`
+                    : ready.length
+                      ? "Ask about your data, or type @ to choose a dataset…"
+                      : "Drop a file here to get started, or ask a question…"
+              }
               autoFocus
             />
             <div className="mt-1.5 flex justify-center">

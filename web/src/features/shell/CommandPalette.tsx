@@ -30,6 +30,7 @@ import { useTheme } from "@/lib/theme";
 import { THEMES } from "./AppSidebar";
 import type { NavItem } from "./nav";
 import { RoleBadge } from "./RoleBadge";
+import { conversationTitle } from "../chat/conversation-groups";
 
 /** True for the palette's keyboard shortcut: Ctrl+K, or Cmd+K on a Mac. */
 export function isPaletteShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">): boolean {
@@ -168,11 +169,11 @@ export function CommandPalette({ open, onOpenChange, items, workspaces, currentW
                 {conversations.data!.items.map((c) => (
                   <CommandItem
                     key={c.id}
-                    value={`Conversation ${c.title ?? "Untitled conversation"} ${c.id}`}
+                    value={`Conversation ${conversationTitle(c)} ${c.id}`}
                     onSelect={() => run(() => void navigate(`/chat/${c.id}`))}
                   >
                     <MessageSquareIcon />
-                    <span className="truncate">{c.title ?? "Untitled conversation"}</span>
+                    <span className="truncate">{conversationTitle(c)}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

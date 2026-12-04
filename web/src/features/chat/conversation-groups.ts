@@ -1,4 +1,5 @@
 import type { ConversationSummary } from "@/api/types";
+import { splitQuestion } from "./mentions";
 
 export interface ConversationGroup {
   label: "Today" | "Yesterday" | "Previous 7 days" | "Older";
@@ -15,7 +16,9 @@ function startOfDay(date: Date): number {
 export const TITLE_MAX_CHARS = 80;
 
 export function conversationTitle(c: Pick<ConversationSummary, "title">): string {
-  const title = c.title?.trim();
+  // Older titles start with the dataset hint ("Using @sales: …"): show the question only.
+  const text = splitQuestion(c.title ?? "").text.trim();
+  const title = text.charAt(0).toUpperCase() + text.slice(1);
   if (!title) return "Untitled conversation";
   // A title at the limit was cut mid-question: say so rather than end on half a word.
   return (c.title ?? "").length >= TITLE_MAX_CHARS ? `${title.replace(/\s+\S*$/, "")}…` : title;

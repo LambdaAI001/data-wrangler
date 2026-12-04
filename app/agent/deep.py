@@ -110,7 +110,7 @@ class DeepAnalysis:
     async def plan(self, question: str, datasets: Sequence[AgentDataset]) -> Plan:
         prompt = f"Question:\n{question}\n\nDatasets:\n{_describe(datasets)}"
         try:
-            replies = await self._ask(_PLANNER, prompt, max_tokens=600)
+            replies = await self._ask(_PLANNER, prompt, max_tokens=2048)
         except Exception as exc:  # noqa: BLE001  (an unplanned analysis still works)
             logger.warning("deep_plan_failed", error=repr(exc))
             return Plan()
@@ -125,7 +125,7 @@ class DeepAnalysis:
             f"Draft answer:\n{answer}"
         )
         try:
-            replies = await self._ask(_REVIEWER, prompt, max_tokens=800)
+            replies = await self._ask(_REVIEWER, prompt, max_tokens=4096)
         except Exception as exc:  # noqa: BLE001  (an unreviewed draft still stands)
             logger.warning("deep_review_failed", error=repr(exc))
             return Review()

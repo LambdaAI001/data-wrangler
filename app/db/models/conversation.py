@@ -2,12 +2,14 @@
 
 import enum
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKey,
     Integer,
     Numeric,
@@ -49,6 +51,8 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Bas
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """Set when the creator pins it; pinned conversations list first."""
 
 
 class MessageRole(enum.StrEnum):

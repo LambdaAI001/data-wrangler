@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { MoreHorizontalIcon, Trash2Icon } from "lucide-react";
+import { MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { NavLink, useMatch } from "react-router";
 
@@ -9,11 +9,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
   SidebarGroup,
   SidebarGroupLabel,
+  SidebarInput,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuButton,
@@ -22,8 +24,13 @@ import {
 } from "@/components/ui/sidebar";
 import { useWorkspace } from "@/hooks";
 
+import { useUpdateConversation } from "./conversation-actions";
 import { conversationTitle, groupConversations } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
+import { RenameConversationDialog } from "./RenameConversationDialog";
+
+/** Show the filter box once the history is long enough to need it. */
+const FILTER_FROM = 6;
 
 export function useConversations() {
   const { workspace } = useWorkspace();
@@ -46,9 +53,13 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
   const conversations = useConversations();
   const activeId = useMatch("/chat/:conversationId")?.params.conversationId;
   const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
+  const [renaming, setRenaming] = useState<ConversationSummary | null>(null);
+  const [filter, setFilter] = useState("");
+  const update = useUpdateConversation();
+  const count = conversations.data?.items.length ?? 0;
   const groups = useMemo(
-    () => groupConversations(conversations.data?.items ?? [], new Date(), ""),
-    [conversations.data],
+    () => groupConversations(conversations.data?.items ?? [], new Date(), filter),
+    [conversations.data, filter],
   );
 
   return (
@@ -79,7 +90,22 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
           </p>
         </SidebarGroup>
       )}
-      {conversations.isSuccess && groups.length === 0 && (
+      {count >= FILTER_FROM && (
+        <div className="px-2 pt-2">
+          <SidebarInput
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Filter chats"
+            aria-label="Filter conversations"
+            className="h-7 text-xs"
+          />
+        </div>
+      )}
+      {conversations.isSuccess && count > 0 && groups.length === 0 && (
+        <p className="px-4 py-2 text-xs text-muted-foreground">No chats match “{filter.trim()}”.</p>
+      )}
+      {conversations.isSuccess && count === 0 && (
         <SidebarGroup>
           <SidebarGroupLabel>Recent</SidebarGroupLabel>
           <p className="px-2 text-xs text-muted-foreground">Your conversations will appear here.</p>
@@ -111,6 +137,13 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
                       </SidebarMenuAction>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent side="right" align="start">
+                      <DropdownMenuItem onSelect={() => setRenaming(c)}>
+                        <PencilIcon /> Rename
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => update.mutate({ id: c.id, pinned: !c.pinned_at })}>
+                        {c.pinned_at ? <PinOffIcon /> : <PinIcon />} {c.pinned_at ? "Unpin" : "Pin"}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
                       <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(c)}>
                         <Trash2Icon /> Delete
                       </DropdownMenuItem>
@@ -122,6 +155,7 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
           </SidebarMenu>
         </SidebarGroup>
       ))}
+      <RenameConversationDialog conversation={renaming} onClose={() => setRenaming(null)} />
       <DeleteConversationDialog
         conversation={deleting}
         isActive={deleting !== null && deleting.id === activeId}

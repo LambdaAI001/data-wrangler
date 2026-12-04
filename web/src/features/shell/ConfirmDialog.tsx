@@ -15,8 +15,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { ErrorNotice } from "../../components/ErrorNotice";
 
 interface ConfirmDialogProps {
-  /** The element that opens the dialog (rendered with asChild). */
-  trigger: ReactNode;
+  /** The element that opens the dialog (rendered with asChild). Omit when `open` is controlled. */
+  trigger?: ReactNode;
+  /** Control it from outside, e.g. from a menu item (the menu closes before the dialog opens). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   title: string;
   description: ReactNode;
   confirmLabel: string;
@@ -33,8 +36,15 @@ export function ConfirmDialog({
   confirmLabel,
   onConfirm,
   destructive = true,
+  open: controlledOpen,
+  onOpenChange,
 }: ConfirmDialogProps) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  };
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -60,7 +70,7 @@ export function ConfirmDialog({
         if (!next) setError(null);
       }}
     >
-      <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
+      {trigger && <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>}
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>

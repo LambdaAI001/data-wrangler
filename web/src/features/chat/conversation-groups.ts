@@ -2,7 +2,7 @@ import type { ConversationSummary } from "@/api/types";
 import { splitQuestion } from "./mentions";
 
 export interface ConversationGroup {
-  label: "Today" | "Yesterday" | "Previous 7 days" | "Older";
+  label: "Pinned" | "Today" | "Yesterday" | "Previous 7 days" | "Older";
   items: ConversationSummary[];
 }
 
@@ -25,8 +25,9 @@ export function conversationTitle(c: Pick<ConversationSummary, "title">): string
 }
 
 /**
- * Group conversations by last activity in the viewer's local time, filtering by a
- * case-insensitive title search. Groups keep the input order and empty groups are dropped.
+ * Group conversations: pinned ones first, the rest by last activity in the viewer's local
+ * time, filtering by a case-insensitive title search. Groups keep the input order and empty
+ * groups are dropped.
  */
 export function groupConversations(
   items: readonly ConversationSummary[],
@@ -36,6 +37,7 @@ export function groupConversations(
   const today = startOfDay(now);
   const needle = query.trim().toLowerCase();
   const groups: ConversationGroup[] = [
+    { label: "Pinned", items: [] },
     { label: "Today", items: [] },
     { label: "Yesterday", items: [] },
     { label: "Previous 7 days", items: [] },
@@ -44,15 +46,17 @@ export function groupConversations(
   for (const item of items) {
     if (needle && !conversationTitle(item).toLowerCase().includes(needle)) continue;
     const time = new Date(item.last_activity_at).getTime();
-    const index = Number.isNaN(time)
-      ? 3
-      : time >= today
-        ? 0
-        : time >= today - DAY_MS
+    const index = item.pinned_at
+      ? 0
+      : Number.isNaN(time)
+        ? 4
+        : time >= today
           ? 1
-          : time >= today - 7 * DAY_MS
+          : time >= today - DAY_MS
             ? 2
-            : 3;
+            : time >= today - 7 * DAY_MS
+              ? 3
+              : 4;
     groups[index]?.items.push(item);
   }
   return groups.filter((g) => g.items.length > 0);

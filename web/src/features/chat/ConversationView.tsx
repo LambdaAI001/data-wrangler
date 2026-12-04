@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { DatabaseIcon, EllipsisIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
+import { EllipsisIcon, PencilIcon, PinIcon, PinOffIcon, SquarePenIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
@@ -10,7 +10,6 @@ import {
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,18 +19,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PrivacyNote } from "@/features/privacy/PrivacyNote";
 import { useWorkspace } from "@/hooks";
 
 import { useAnalysisMode } from "./analysis-mode";
 import { Composer } from "./Composer";
+import { useUpdateConversation } from "./conversation-actions";
 import { conversationTitle } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
 import { LiveTurnView, activityLabel } from "./LiveTurnView";
 import { RobotIllustration, ThinkingIndicator } from "./Mascot";
 import { ExportMenuItems, SavedAssistantMessage, UserMessage } from "./MessageViews";
+import { RenameConversationDialog } from "./RenameConversationDialog";
+import { ScopeMenu } from "./ScopeMenu";
+import { ScrollToLatestQuestion } from "./ScrollToLatestQuestion";
 import { useTurn } from "./useTurn";
 
 const AWAIT_POLL_MS = 3000;
@@ -65,26 +67,6 @@ function MessagesSkeleton() {
   );
 }
 
-function ScopeBadge({ datasetIds, datasets }: { datasetIds: string[]; datasets: Dataset[] | undefined }) {
-  const names = datasetIds.map((id) => datasets?.find((d) => d.id === id)?.name ?? "a removed dataset");
-  const label = datasetIds.length === 0 ? "All datasets" : `${datasetIds.length} dataset${datasetIds.length === 1 ? "" : "s"}`;
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge variant="outline" tabIndex={0} className="hidden gap-1 font-normal text-muted-foreground sm:inline-flex">
-          <DatabaseIcon aria-hidden="true" />
-          {label}
-        </Badge>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-72">
-        {datasetIds.length === 0
-          ? "Bella can use every ready dataset in this workspace."
-          : `Limited to: ${names.join(", ")}`}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 export interface ConversationViewProps {
   id: string;
   /** A question to send as soon as the view opens (from the new-chat screen). */
@@ -99,6 +81,8 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
   const { live, awaitingSince, stopAwaiting } = turn;
   const datasets = useReadyDatasets();
   const [deleting, setDeleting] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const update = useUpdateConversation();
   const detail = useQuery({
     queryKey: ["conversation", id],
     queryFn: () => api<ConversationDetail>(`/api/v1/conversations/${id}`),
@@ -191,7 +175,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
             <Skeleton className="h-4 w-48" />
           </div>
         )}
-        {conversation && <ScopeBadge datasetIds={conversation.dataset_ids} datasets={datasets.data} />}
+        {conversation && <ScopeMenu datasetIds={conversation.dataset_ids} datasets={datasets.data} />}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="Conversation options" disabled={!conversation}>
@@ -201,6 +185,12 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => void navigate("/chat")}>
               <SquarePenIcon /> New chat
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setRenaming(true)}>
+              <PencilIcon /> Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => update.mutate({ id, pinned: !conversation?.pinned_at })}>
+              {conversation?.pinned_at ? <PinOffIcon /> : <PinIcon />} {conversation?.pinned_at ? "Unpin" : "Pin"}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <ExportMenuItems conversationId={id} />
@@ -221,7 +211,8 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           <MessagesSkeleton />
         </div>
       ) : (
-        <Conversation className="min-h-0" aria-label="Messages" aria-live="off">
+        <Conversation className="min-h-0" initial={false} aria-label="Messages" aria-live="off">
+          <ScrollToLatestQuestion key={id} ready={saved.length > 0 || live !== null} live={live !== null} />
           <ConversationContent className="mx-auto w-full max-w-3xl gap-8 px-4 pt-6 pb-10">
             {saved.length === 0 && !live && (
               <div className="flex flex-col items-center gap-2 py-16 text-center text-sm text-muted-foreground">
@@ -271,6 +262,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           <span>Check important figures before you rely on them.</span>
         </div>
       </div>
+      <RenameConversationDialog conversation={renaming && conversation ? conversation : null} onClose={() => setRenaming(false)} />
       <DeleteConversationDialog
         conversation={deleting && conversation ? conversation : null}
         isActive

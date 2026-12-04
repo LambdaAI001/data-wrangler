@@ -94,7 +94,7 @@ test("a CSV upload becomes a ready dataset", async ({ page }) => {
     mimeType: "text/csv",
     buffer: Buffer.from(salesCsv()),
   });
-  const card = page.getByRole("link").filter({ hasText: DATASET_FILE }).first();
+  const card = page.getByRole("listitem").filter({ hasText: DATASET_FILE }).first();
   await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card).toContainText(/ready/i, { timeout: 60_000 });
   await expect(card).toContainText("72"); // rows
@@ -102,7 +102,7 @@ test("a CSV upload becomes a ready dataset", async ({ page }) => {
 
 test("dataset detail shows the profile and the data grid", async ({ page }) => {
   await signIn(page, "alice", "/datasets");
-  await page.getByRole("link").filter({ hasText: DATASET_FILE }).first().click();
+  await page.getByRole("link", { name: DATASET_NAME, exact: true }).first().click();
   await expect(page).toHaveURL(/\/datasets\/[0-9a-f-]+$/);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(DATASET_NAME);
   await expect(page.getByRole("heading", { name: /Columns/ })).toBeVisible();
@@ -132,7 +132,7 @@ test("glossary terms and column descriptions can be added, edited and removed", 
   await expect(page.getByRole("heading", { name: term })).toHaveCount(0);
 
   await page.goto("/datasets");
-  await page.getByRole("link").filter({ hasText: DATASET_FILE }).first().click();
+  await page.getByRole("link", { name: DATASET_NAME, exact: true }).first().click();
   await page.getByRole("button", { name: "Add a description of sales_kes" }).click();
   await page.getByLabel("Description of sales_kes").fill("Monthly sales in Kenyan shillings");
   await page.getByRole("button", { name: "Save", exact: true }).click();

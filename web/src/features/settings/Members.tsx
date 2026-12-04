@@ -49,6 +49,7 @@ export function Members({ workspaceId }: { workspaceId: string }) {
   const [email, setEmail] = useState("");
   const [newRole, setNewRole] = useState<Role>("member");
   const refresh = () => void queryClient.invalidateQueries({ queryKey: ["members", workspaceId] });
+  const owners = members.data?.filter((m) => m.role === "owner").length ?? 0;
 
   const add = useMutation({
     mutationFn: () => api<Member>(url, { method: "POST", body: JSON.stringify({ email: email.trim(), role: newRole }) }),
@@ -129,6 +130,8 @@ export function Members({ workspaceId }: { workspaceId: string }) {
               ))
             : members.data?.map((m) => {
                 const isMe = m.user_id === me.data?.id;
+                // A workspace must keep an owner: the API refuses, so don't offer it.
+                const onlyOwner = m.role === "owner" && owners === 1;
                 return (
                   <li key={m.user_id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                     <Avatar>
@@ -144,17 +147,27 @@ export function Members({ workspaceId }: { workspaceId: string }) {
                       <p className="truncate text-xs text-muted-foreground">
                         {m.email} · joined {new Date(m.joined_at).toLocaleDateString()}
                       </p>
+                      {onlyOwner && (
+                        <p className="text-xs text-muted-foreground">
+                          The only owner. Make someone else an owner before changing this role.
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-1">
                       <RoleSelect
                         value={m.role}
                         onChange={(role) => change.mutate({ userId: m.user_id, role })}
-                        disabled={change.isPending}
+                        disabled={change.isPending || onlyOwner}
                         label={`Role of ${m.name ?? m.email ?? "member"}`}
                       />
                       <ConfirmDialog
                         trigger={
-                          <Button variant="ghost" size="icon" aria-label={`Remove ${m.name ?? m.email ?? "member"}`}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            disabled={onlyOwner}
+                            aria-label={`Remove ${m.name ?? m.email ?? "member"}`}
+                          >
                             <Trash2Icon />
                           </Button>
                         }

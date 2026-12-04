@@ -19,6 +19,13 @@ class ConversationCreate(BaseModel):
     )
 
 
+class ConversationUpdate(BaseModel):
+    """Only the fields sent change."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    pinned: bool | None = Field(default=None, description="Pin it to the top of your list.")
+
+
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1)
     mode: Literal["quick", "deep"] = Field(
@@ -71,6 +78,7 @@ class ConversationRead(BaseModel):
     id: uuid.UUID
     title: str | None
     dataset_ids: list[uuid.UUID]
+    pinned_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -79,6 +87,7 @@ class ConversationSummary(BaseModel):
     id: uuid.UUID
     title: str | None
     message_count: int
+    pinned_at: datetime | None = None
     created_at: datetime
     last_activity_at: datetime
 

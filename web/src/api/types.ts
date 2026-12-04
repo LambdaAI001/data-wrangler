@@ -73,6 +73,8 @@ export interface ConversationSummary {
   id: string;
   title: string | null;
   message_count: number;
+  /** Set when pinned; pinned conversations list first. */
+  pinned_at?: string | null;
   created_at: string;
   last_activity_at: string;
 }
@@ -177,6 +179,7 @@ export interface ConversationDetail {
   id: string;
   title: string | null;
   dataset_ids: string[];
+  pinned_at?: string | null;
   created_at: string;
   updated_at: string;
   messages: Message[];

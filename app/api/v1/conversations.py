@@ -25,6 +25,7 @@ from app.schemas.conversations import (
     ConversationList,
     ConversationRead,
     ConversationSummary,
+    ConversationUpdate,
     FeedbackRead,
     FeedbackWrite,
     MessageCreate,
@@ -76,7 +77,7 @@ async def list_conversations(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ConversationList:
-    """Your conversations in this workspace, most recently active first."""
+    """Your conversations in this workspace: pinned first, then most recently active."""
     rows, total = await service.list_mine(workspace, limit=limit, offset=offset)
     return ConversationList(
         items=[
@@ -84,6 +85,7 @@ async def list_conversations(
                 id=conversation.id,
                 title=conversation.title,
                 message_count=count,
+                pinned_at=conversation.pinned_at,
                 created_at=conversation.created_at,
                 last_activity_at=last_activity,
             )
@@ -104,6 +106,20 @@ async def delete_conversation(
 ) -> None:
     """Delete one of your conversations, with its messages and charts."""
     await service.delete(workspace, conversation_id, storage)
+
+
+@router.patch("/{conversation_id}", response_model=ConversationRead)
+async def update_conversation(
+    conversation_id: uuid.UUID,
+    payload: ConversationUpdate,
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+) -> ConversationRead:
+    """Rename or pin one of your conversations. Only the fields sent change."""
+    view = await service.update(
+        workspace, conversation_id, title=payload.title, pinned=payload.pinned
+    )
+    return _conversation(view)
 
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)
@@ -273,6 +289,7 @@ def _conversation(view: ConversationView) -> ConversationRead:
         id=conversation.id,
         title=conversation.title,
         dataset_ids=view.dataset_ids,
+        pinned_at=conversation.pinned_at,
         created_at=conversation.created_at,
         updated_at=conversation.updated_at,
     )

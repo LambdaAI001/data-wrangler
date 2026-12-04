@@ -9,7 +9,7 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { apiFetch } from "./api";
-import { CHAT_QUESTION, DATASET_FILE, expect, SCREENSHOT_DIR, signIn, snap, test, useTheme, type ThemeName } from "./fixtures";
+import { CHAT_QUESTION, DATASET_NAME, expect, SCREENSHOT_DIR, signIn, snap, test, useTheme, type ThemeName } from "./fixtures";
 
 const VIEWPORTS = {
   desktop: { width: 1440, height: 900 },
@@ -70,7 +70,7 @@ for (const viewport of Object.keys(VIEWPORTS) as ViewportName[]) {
         await expect(page.getByRole("heading", { level: 1, name: "Datasets" })).toBeVisible();
         await snap(page, name("datasets"));
 
-        const card = page.getByRole("link").filter({ hasText: DATASET_FILE }).first();
+        const card = page.getByRole("link", { name: DATASET_NAME, exact: true }).first();
         if (await card.count()) {
           await card.click();
           await expect(page.locator("[data-testid=data-grid-canvas]")).toBeVisible({ timeout: 20_000 });

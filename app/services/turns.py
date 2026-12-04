@@ -38,8 +38,9 @@ from app.repositories.artifacts import ArtifactRepository
 from app.repositories.conversations import ConversationRepository
 from app.services.artifacts import ArtifactService
 from app.services.audit import AuditLog
-from app.services.conversations import Turn, TurnLoader
+from app.services.conversations import Turn
 from app.services.follow_up_step import FollowUpStep
+from app.services.turn_loader import TurnLoader
 from app.services.usage import estimate_cost
 
 logger = structlog.get_logger(__name__)

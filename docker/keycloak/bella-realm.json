@@ -70,6 +70,7 @@
   ],
   "users": [
     {
+      "id": "efcfea28-7efa-4eed-b91b-6fb9ff546097",
       "username": "alice",
       "email": "alice@example.com",
       "firstName": "Alice",
@@ -85,6 +86,7 @@
       ]
     },
     {
+      "id": "88e798e2-c96c-4eb3-a31f-cd6957b53c27",
       "username": "bob",
       "email": "bob@example.com",
       "firstName": "Bob",
@@ -100,6 +102,7 @@
       ]
     },
     {
+      "id": "42a7776b-1504-4090-b265-f409d4fece34",
       "username": "ops",
       "email": "ops@example.com",
       "firstName": "Platform",

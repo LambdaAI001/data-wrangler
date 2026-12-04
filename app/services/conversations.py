@@ -1,5 +1,6 @@
 """Conversations: creation, reading, and starting a turn (saving the user's message)."""
 
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
@@ -37,6 +38,13 @@ logger = structlog.get_logger(__name__)
 TURN_JOB = "turn.run"
 
 _TITLE_CHARS = 80
+# The composer's dataset hint ("Using @sales and @costs: …") is left out of titles.
+_DATASET_HINT = re.compile(r"^Using @.+?: (?=\S)", re.DOTALL)
+
+
+def conversation_title(question: str) -> str:
+    title = _DATASET_HINT.sub("", question, count=1).strip()
+    return (title[:1].upper() + title[1:])[:_TITLE_CHARS]
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +239,7 @@ class ConversationService:
         )
         self._conversations.add_message(message)
         if conversation.title is None:
-            conversation.title = question[:_TITLE_CHARS]
+            conversation.title = conversation_title(question)
         # The question itself is not audited (it may be sensitive); its size is.
         self._audit.record_for(
             workspace, "message.created", "conversation", conversation.id, {"chars": len(question)}

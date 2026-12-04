@@ -15,8 +15,12 @@ from docx import Document
 from docx.document import Document as DocxDocument
 from docx.shared import Inches, Pt
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
+
+from app.services.export_math import PLACEHOLDER, Formula, extract_math, mathml_html
+from app.services.export_omml import omml
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
 _CHART_PLACEHOLDER = "This interactive chart could not be included in the export."
@@ -65,7 +69,15 @@ table{border-collapse:collapse;margin:.6rem 0} th,td{border:1px solid #d1d9e0;pa
 img{max-width:100%;border:1px solid #d1d9e0;border-radius:4px;margin:.5rem 0}
 pre{background:#f6f8fa;padding:.75rem;overflow:auto;border-radius:4px;font-size:.85rem}
 details{margin:.5rem 0} summary{cursor:pointer;color:#59636e}
+math{font-size:1.05em} math[display=block]{display:block;margin:.6rem 0;overflow-x:auto}
 """.strip()
+
+
+def _answer_html(markdown: str) -> str:
+    """The answer as HTML, with formulas as native MathML (browsers render it directly)."""
+    text, formulas = extract_math(markdown)
+    rendered = _MARKDOWN.render(text)
+    return PLACEHOLDER.sub(lambda m: mathml_html(formulas[int(m[1])]), rendered)
 
 
 def render_html(report: Report) -> str:
@@ -92,7 +104,7 @@ def render_html(report: Report) -> str:
         if turn.error:
             parts.append(f"<p class='error'>{esc(turn.error)}</p>")
         else:
-            parts.append(f"<div class='answer'>{_MARKDOWN.render(turn.answer)}</div>")
+            parts.append(f"<div class='answer'>{_answer_html(turn.answer)}</div>")
             parts.append(f"<p class='meta'>{esc(turn.model or '')}{badge}</p>")
         for filename, png in turn.charts:
             if png is None:
@@ -167,7 +179,8 @@ def _monospace(document: DocxDocument, text: str) -> None:
 def _markdown_to_docx(document: DocxDocument, markdown: str) -> None:
     """The common subset of markdown answers use: headings, paragraphs with bold, italic
     and code, bullet and numbered lists, tables and code blocks."""
-    tokens = _MARKDOWN.parse(markdown)
+    text, formulas = extract_math(markdown)
+    tokens = _MARKDOWN.parse(text)
     lists: list[str] = []
     index = 0
     while index < len(tokens):
@@ -178,21 +191,41 @@ def _markdown_to_docx(document: DocxDocument, markdown: str) -> None:
             lists.pop()
         elif token.type == "heading_open":
             level = min(int(token.tag[1]) + 2, 9)
-            document.add_heading(_plain(tokens[index + 1]), level=level)
+            _add_inline(document.add_heading("", level=level), tokens[index + 1], formulas)
             index += 2
         elif token.type == "paragraph_open":
             style = lists[-1] if lists else None
             paragraph = document.add_paragraph(style=style)
-            _add_inline(paragraph, tokens[index + 1])
+            _add_inline(paragraph, tokens[index + 1], formulas)
             index += 2
         elif token.type in ("fence", "code_block"):
             _monospace(document, token.content.rstrip())
         elif token.type == "table_open":
-            index = _add_table(document, tokens, index)
+            index = _add_table(document, tokens, index, formulas)
         index += 1
 
 
-def _add_inline(paragraph: Paragraph, inline: Token) -> None:
+def _add_text(paragraph: Paragraph, text: str, formulas: list[Formula]) -> list[Run]:
+    """Text with formula placeholders: runs for the text, Word equations for the math."""
+    runs: list[Run] = []
+    alone = PLACEHOLDER.fullmatch(text.strip()) is not None
+    position = 0
+    for match in PLACEHOLDER.finditer(text):
+        if match.start() > position:
+            runs.append(paragraph.add_run(text[position : match.start()]))
+        formula = formulas[int(match[1])]
+        equation = omml(formula.latex, formula.display and alone)
+        if equation is None:
+            runs.append(paragraph.add_run(formula.latex))
+        else:
+            paragraph._p.append(equation)
+        position = match.end()
+    if position < len(text):
+        runs.append(paragraph.add_run(text[position:]))
+    return runs
+
+
+def _add_inline(paragraph: Paragraph, inline: Token, formulas: list[Formula]) -> None:
     bold = italic = False
     for child in inline.children or []:
         if child.type == "strong_open":
@@ -203,36 +236,37 @@ def _add_inline(paragraph: Paragraph, inline: Token) -> None:
             italic = True
         elif child.type == "em_close":
             italic = False
-        elif child.type in ("text", "code_inline", "softbreak"):
-            text = " " if child.type == "softbreak" else child.content
-            run = paragraph.add_run(text)
+        elif child.type == "code_inline":
+            run = paragraph.add_run(child.content)
             run.bold, run.italic = bold, italic
-            if child.type == "code_inline":
-                run.font.name = "Consolas"
+            run.font.name = "Consolas"
+        elif child.type in ("text", "softbreak"):
+            text = " " if child.type == "softbreak" else child.content
+            for run in _add_text(paragraph, text, formulas):
+                run.bold, run.italic = bold, italic
 
 
-def _add_table(document: DocxDocument, tokens: list[Token], start: int) -> int:
-    rows: list[list[str]] = []
+def _add_table(
+    document: DocxDocument, tokens: list[Token], start: int, formulas: list[Formula]
+) -> int:
+    rows: list[list[Token]] = []
     index = start
     while tokens[index].type != "table_close":
         token = tokens[index]
         if token.type == "tr_open":
             rows.append([])
         elif token.type == "inline" and rows:
-            rows[-1].append(_plain(token))
+            rows[-1].append(token)
         index += 1
     if rows:
         width = max(len(r) for r in rows)
         table = document.add_table(rows=len(rows), cols=width)
         table.style = "Table Grid"
         for r, row in enumerate(rows):
-            for c, value in enumerate(row):
-                table.cell(r, c).text = value
+            for c, inline in enumerate(row):
+                paragraph = table.cell(r, c).paragraphs[0]
+                _add_inline(paragraph, inline, formulas)
                 if r == 0:
-                    for run in table.cell(r, c).paragraphs[0].runs:
+                    for run in paragraph.runs:
                         run.bold = True
     return index
-
-
-def _plain(inline: Token) -> str:
-    return "".join(c.content for c in inline.children or [] if c.type in ("text", "code_inline"))

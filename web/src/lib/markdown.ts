@@ -1,4 +1,5 @@
 import { code } from "@streamdown/code";
+import { createMathPlugin } from "@streamdown/math";
 import { harden } from "rehype-harden";
 import { defaultRehypePlugins, type StreamdownProps } from "streamdown";
 
@@ -11,9 +12,14 @@ import { defaultRehypePlugins, type StreamdownProps } from "streamdown";
  * - Links are limited to http(s) and mailto; images are blocked outright, so an answer
  *   cannot load a remote image (a common prompt-injection exfiltration channel). Charts and
  *   images reach the UI as artifacts, never as markdown images.
- * - Only the code-highlighting plugin is enabled (no mermaid, math or CJK bundles).
+ * - Code highlighting and math are enabled (no mermaid or CJK bundles). Math is KaTeX with
+ *   its safe defaults (`trust` off, so no \href or HTML commands) and only `$$…$$`
+ *   counts as math, so "$" stays a currency sign; lib/math.ts rewrites other notations.
  */
-export const streamdownPlugins: NonNullable<StreamdownProps["plugins"]> = { code };
+export const streamdownPlugins: NonNullable<StreamdownProps["plugins"]> = {
+  code,
+  math: createMathPlugin({ singleDollarTextMath: false }),
+};
 
 const sanitize = defaultRehypePlugins.sanitize;
 

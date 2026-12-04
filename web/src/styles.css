@@ -3,6 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter/opsz.css";
 @import "@fontsource-variable/geist-mono";
+/* KaTeX's own stylesheet and fonts, for formulas in answers (vendor CSS, like the fonts). */
+@import "katex/dist/katex.min.css";
 
 @custom-variant dark (&:is(.dark *));
 @plugin "@tailwindcss/typography";

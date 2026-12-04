@@ -1,0 +1,16 @@
+[
+  {"name": "inline LaTeX in single dollars", "in": "Bartlett: $\\chi^2 = 161.13$, $p = 3.41 \\times 10^{-32}$.", "out": "Bartlett: $$\\chi^2 = 161.13$$, $$p = 3.41 \\times 10^{-32}$$."},
+  {"name": "lone variables", "in": "with $n = 11$ and $z$ and $r = 0.091$", "out": "with $$n = 11$$ and $$z$$ and $$r = 0.091$$"},
+  {"name": "money stays money", "in": "Smokers pay $24,429.09 vs non-smokers ($8,434.27); each year adds ~$572.68.", "out": "Smokers pay $24,429.09 vs non-smokers ($8,434.27); each year adds ~$572.68."},
+  {"name": "money next to math", "in": "a **$32,120** premium ($\\text{PC1} = +3.71$)", "out": "a **$32,120** premium ($$\\text{PC1} = +3.71$$)"},
+  {"name": "two prices are not a formula", "in": "between $5 and $10 per unit", "out": "between $5 and $10 per unit"},
+  {"name": "prose between dollars is not math", "in": "costs $ more than the $ budget", "out": "costs $ more than the $ budget"},
+  {"name": "parenthesis delimiters", "in": "the ratio \\(\\frac{a}{b}\\) holds", "out": "the ratio $$\\frac{a}{b}$$ holds"},
+  {"name": "bracket display on its own lines", "in": "Model:\n\\[\ny = \\beta_0 + \\beta_1 x\n\\]\nDone.", "out": "Model:\n$$\ny = \\beta_0 + \\beta_1 x\n$$\nDone."},
+  {"name": "bracket display in a list item keeps its indent", "in": "- Fit:\n  \\[ \\hat{y} = 2x \\]", "out": "- Fit:\n  $$\n  \\hat{y} = 2x\n  $$"},
+  {"name": "existing double dollars untouched", "in": "inline $$x^2$$ and\n$$\n\\sum_i x_i\n$$", "out": "inline $$x^2$$ and\n$$\n\\sum_i x_i\n$$"},
+  {"name": "escaped dollar untouched", "in": "a literal \\$5 and $x$", "out": "a literal \\$5 and $$x$$"},
+  {"name": "inline code untouched", "in": "run `df[\"$x$\"]` then $y$", "out": "run `df[\"$x$\"]` then $$y$$"},
+  {"name": "fenced code untouched", "in": "```python\nprint(\"$x^2$\")\n```\n$x^2$", "out": "```python\nprint(\"$x^2$\")\n```\n$$x^2$$"},
+  {"name": "plain text unchanged", "in": "No math here.", "out": "No math here."}
+]

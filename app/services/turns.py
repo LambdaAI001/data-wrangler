@@ -19,12 +19,14 @@ from app.agent.events import (
     AnswerDeltaEvent,
     AnswerResetEvent,
     ArtifactEvent,
+    PlanEvent,
     PrivacyEvent,
+    ReviewEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
 from app.agent.follow_ups import FollowUpSuggester
-from app.agent.service import AgentOutcome, AgentService
+from app.agent.service import AgentOutcome, AgentService, Mode
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.metrics import LLM_COST, LLM_TOKENS, TURN_DURATION, TURNS
@@ -82,7 +84,8 @@ class TurnRunner:
         async def publish(event: str, data: dict[str, Any]) -> None:
             await self._events.publish(str(message_id), event, data)
 
-        await self.run(turn, publish, job.payload.get("request_id"))
+        mode: Mode = "deep" if job.payload.get("mode") == "deep" else "quick"
+        await self.run(turn, publish, job.payload.get("request_id"), mode)
 
     async def abandoned(self, job: Job) -> None:
         """The worker died mid-answer: save the turn as interrupted and tell the client."""
@@ -99,7 +102,9 @@ class TurnRunner:
         )
         await self._events.publish(str(message_id), "done", {})
 
-    async def run(self, turn: Turn, send: SendEvent, request_id: str | None) -> None:
+    async def run(
+        self, turn: Turn, send: SendEvent, request_id: str | None, mode: Mode = "quick"
+    ) -> None:
         """Answer the turn, streaming events through ``send``. Never raises."""
         structlog.contextvars.bind_contextvars(
             request_id=request_id, conversation_id=str(turn.conversation_id)
@@ -122,13 +127,19 @@ class TurnRunner:
         outcome: AgentOutcome | None = None
         error: tuple[str, str] | None = None
         try:
-            with anyio.fail_after(self._settings.agent_run_timeout_s):
+            limit = (
+                self._settings.agent_deep_run_timeout_s
+                if mode == "deep"
+                else self._settings.agent_run_timeout_s
+            )
+            with anyio.fail_after(limit):
                 outcome = await self._agent.answer(
                     turn.question,
                     history=turn.history,
                     datasets=turn.datasets,
                     record_artifact=record_artifact,
                     emit=emit,
+                    mode=mode,
                 )
         except AppError as exc:
             error = (exc.code, exc.message)
@@ -194,6 +205,7 @@ class TurnRunner:
             ),
             error_message=error[1] if error else None,
             privacy=outcome.privacy.summary if outcome and outcome.privacy else None,
+            analysis=outcome.analysis if outcome else None,
         )
         try:
             async with self._session_factory() as session:
@@ -277,6 +289,10 @@ class TurnRunner:
                 return "answer_delta", {"text": event.text}
             case AnswerResetEvent():
                 return "answer_reset", {}
+            case PlanEvent():
+                return "plan", {"steps": event.steps}
+            case ReviewEvent():
+                return "review", {"ok": event.ok, "issues": event.issues, "revised": event.revised}
             case PrivacyEvent():
                 return "privacy", {"counts": event.counts, "total": sum(event.counts.values())}
 

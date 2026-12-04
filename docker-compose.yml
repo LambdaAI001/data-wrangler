@@ -103,11 +103,14 @@ services:
       retries: 20
 
   # Local observability: OpenTelemetry collector + Tempo (traces) + Prometheus (metrics)
-  # + Loki + Grafana in one container. Grafana: http://localhost:3000 (dashboard "Bella").
+  # + Loki + Grafana in one container. Grafana: http://localhost:3001 (dashboard "Bella").
+  # Opt-in: set BELLA_OTEL_ENABLED=true in .env, then
+  #   docker compose --profile observability up -d
   otel-lgtm:
     image: grafana/otel-lgtm:0.41.2
+    profiles: [observability]
     ports:
-      - "3000:3000" # Grafana
+      - "${BELLA_GRAFANA_PORT:-3001}:3000" # Grafana (3001 by default, so port 3000 stays free)
       - "4318:4318" # OTLP/HTTP, also for processes run outside Docker
     volumes:
       - ./docker/grafana/bella-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/bella.yaml:ro
@@ -148,7 +151,7 @@ services:
       BELLA_STORAGE_SECRET_KEY: bella-local-secret
       BELLA_AUTH_ISSUER: http://localhost:8080/realms/bella
       BELLA_AUTH_JWKS_URL: http://keycloak:8080/realms/bella/protocol/openid-connect/certs
-      BELLA_OTEL_ENABLED: "true"
+      BELLA_OTEL_ENABLED: ${BELLA_OTEL_ENABLED:-false}
       BELLA_OTEL_ENDPOINT: http://otel-lgtm:4318
     depends_on:
       postgres: { condition: service_healthy }

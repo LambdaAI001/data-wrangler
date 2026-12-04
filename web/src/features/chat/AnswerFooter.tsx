@@ -1,5 +1,6 @@
 /** The row under a finished answer: trust badges on the left, actions on the right. */
 import {
+  BrainCircuitIcon,
   CheckIcon,
   CopyIcon,
   FileDownIcon,
@@ -212,6 +213,8 @@ export interface AnswerFooterProps {
   verified: boolean;
   onOpenCode?: () => void;
   privacy: PrivacySummary | null;
+  /** A deep analysis answer (shows a badge). */
+  deep?: boolean;
   messageId: string | null;
   feedback: Feedback | null;
   meta: AnswerMeta | null;
@@ -219,10 +222,17 @@ export interface AnswerFooterProps {
 }
 
 export function AnswerFooter(props: AnswerFooterProps) {
-  const { conversationId, content, verified, onOpenCode, privacy, messageId, feedback, meta, onRewrite } = props;
+  const { conversationId, content, verified, onOpenCode, privacy, messageId, feedback, meta, onRewrite, deep } =
+    props;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <VerifiedBadge verified={verified} onOpen={onOpenCode} />
+      {deep && (
+        <span className="inline-flex h-6 items-center gap-1 rounded-full bg-brand/10 px-2 text-xs font-medium text-brand">
+          <BrainCircuitIcon className="size-3.5" aria-hidden="true" />
+          Deep analysis
+        </span>
+      )}
       {privacy && <PrivacyBadge privacy={privacy} />}
       <MessageActions className="ml-auto gap-0.5 text-muted-foreground">
         {onRewrite && (

@@ -1,7 +1,7 @@
 /** Messages in a conversation: the user's question and Bella's answer. */
 import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
 
-import type { Message as ApiMessage, Feedback, PrivacySummary } from "@/api/types";
+import type { Message as ApiMessage, Feedback, PrivacySummary, ReviewInfo } from "@/api/types";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Button } from "@/components/ui/button";
 import { PrivacyProvider } from "@/features/privacy/PrivacyContext";
@@ -62,6 +62,9 @@ export interface AssistantTurnProps {
   sources?: readonly SourceDataset[];
   /** Personal data masked before the AI model saw it. */
   privacy?: PrivacySummary | null;
+  /** Deep analysis: the plan followed and the self-review. */
+  plan?: readonly string[];
+  review?: ReviewInfo | null;
 }
 
 function ErrorNotice({ error, onRetry }: { error: string; onRetry?: () => void }) {
@@ -111,6 +114,8 @@ export function AssistantTurn(props: AssistantTurnProps) {
             elapsedMs={props.elapsedMs}
             onOpen={(callId, tab) => open(tab, { callId })}
             privacy={props.privacy}
+            plan={props.plan}
+            review={props.review}
           />
           <SourcesRow datasets={props.sources ?? []} />
           {error ? (
@@ -140,6 +145,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
               verified={verified}
               onOpenCode={verified && steps.length > 0 ? () => open("code") : undefined}
               privacy={props.privacy ?? null}
+              deep={(props.plan?.length ?? 0) > 0 || Boolean(props.review)}
               messageId={props.messageId ?? null}
               feedback={props.feedback ?? null}
               meta={props.meta ?? null}
@@ -186,6 +192,8 @@ export function SavedAssistantMessage({
       onAsk={onAsk}
       sources={datasetsUsed(entries, datasets)}
       privacy={message.privacy ?? null}
+      plan={message.analysis?.plan ?? []}
+      review={message.analysis?.review ?? null}
       meta={{
         model: message.model,
         promptTokens: message.prompt_tokens,

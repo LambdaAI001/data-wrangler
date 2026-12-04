@@ -62,6 +62,10 @@ class LLMSettings(BaseSettings):
     """None: the main job's provider."""
     llm_follow_ups_model: str | None = None
     """None: the main job's model."""
+    llm_deep_provider: Provider | None = None
+    """Deep analysis; None: the main job's provider."""
+    llm_deep_model: str | None = None
+    """None: the main job's model."""
 
     # Generation (translated per provider: Gemini calls max_tokens max_output_tokens)
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
@@ -96,7 +100,13 @@ class LLMSettings(BaseSettings):
             return None
         return value
 
-    @field_validator("llm_follow_ups_provider", "llm_follow_ups_model", mode="before")
+    @field_validator(
+        "llm_follow_ups_provider",
+        "llm_follow_ups_model",
+        "llm_deep_provider",
+        "llm_deep_model",
+        mode="before",
+    )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         # `BELLA_LLM_FOLLOW_UPS_PROVIDER=` means "use the main job", not an invalid provider.
@@ -114,6 +124,7 @@ class LLMSettings(BaseSettings):
             ("llm_provider", self.llm_provider),
             ("llm_fallback_provider", self.llm_fallback_provider),
             ("llm_follow_ups_provider", self.llm_follow_ups_provider),
+            ("llm_deep_provider", self.llm_deep_provider),
         ]
         for field, provider in jobs:
             if field in explicit and provider is not None and not self.has_credentials(provider):
@@ -121,10 +132,13 @@ class LLMSettings(BaseSettings):
                     f"BELLA_{name.upper()}" for name in self.missing_credentials(provider)
                 )
                 raise ValueError(f"BELLA_{field.upper()}={provider.value} needs {missing}.")
-        follow_ups = self.llm_follow_ups_provider
-        if follow_ups not in (None, self.llm_provider) and self.llm_follow_ups_model is None:
-            # The main model's name would mean nothing to another provider.
-            raise ValueError("Set BELLA_LLM_FOLLOW_UPS_MODEL for BELLA_LLM_FOLLOW_UPS_PROVIDER.")
+        for job, provider, model in (
+            ("FOLLOW_UPS", self.llm_follow_ups_provider, self.llm_follow_ups_model),
+            ("DEEP", self.llm_deep_provider, self.llm_deep_model),
+        ):
+            if provider not in (None, self.llm_provider) and model is None:
+                # The main model's name would mean nothing to another provider.
+                raise ValueError(f"Set BELLA_LLM_{job}_MODEL for BELLA_LLM_{job}_PROVIDER.")
         return self
 
     def missing_credentials(self, provider: Provider) -> list[str]:
@@ -137,6 +151,10 @@ class LLMSettings(BaseSettings):
     def llm_configured(self) -> bool:
         """Whether the main job can run (its provider has credentials)."""
         return self.has_credentials(self.llm_provider)
+
+    @property
+    def deep_job(self) -> tuple[Provider, str]:
+        return (self.llm_deep_provider or self.llm_provider, self.llm_deep_model or self.llm_model)
 
     @property
     def follow_ups_job(self) -> tuple[Provider, str]:

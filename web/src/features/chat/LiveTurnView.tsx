@@ -64,6 +64,8 @@ export function LiveTurnView({
         messageId={turn.answer?.messageId ?? null}
         followUps={turn.followUps}
         privacy={turn.privacy}
+        plan={turn.plan}
+        review={turn.review}
         sources={datasetsUsed(turn.timeline, datasets)}
       />
     </>

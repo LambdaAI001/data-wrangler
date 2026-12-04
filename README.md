@@ -39,9 +39,12 @@ This starts the following services:
 | API | <http://localhost:8000> (docs at `/docs`) |
 | Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
 | MinIO console | <http://localhost:9001> |
-| Grafana (traces, metrics, logs) | <http://localhost:3000>, dashboard "Bella" |
 | Worker | Processes uploads and answers questions; no port |
 | Code sandbox | Internal only; reachable from workers alone |
+
+Grafana (traces, metrics, logs) is opt-in: set `BELLA_OTEL_ENABLED=true` in `.env` and run
+`docker compose --profile observability up -d`. It opens at <http://localhost:3001>
+(dashboard "Bella"; `BELLA_GRAFANA_PORT` changes the port).
 
 It also runs Postgres, Redis and the migrations. Add workers with
 `docker compose up -d --scale worker=3`.
@@ -119,8 +122,15 @@ Bella runs on any of five providers, chosen per job in `.env` (see `.env.example
 
 - **Jobs:** the main job answers questions (`BELLA_LLM_PROVIDER`, `BELLA_LLM_MODEL`); the
   fallback takes over when it fails, on any provider (`BELLA_LLM_FALLBACK_PROVIDER`,
-  `BELLA_LLM_FALLBACK_MODEL`); follow-up suggestions default to the main job
-  (`BELLA_LLM_FOLLOW_UPS_PROVIDER`, `BELLA_LLM_FOLLOW_UPS_MODEL`).
+  `BELLA_LLM_FALLBACK_MODEL`); follow-up suggestions and deep analysis default to the
+  main job (`BELLA_LLM_FOLLOW_UPS_*`, `BELLA_LLM_DEEP_*`).
+- **Deep analysis** (the Quick/Deep switch in the composer; `mode: "deep"` on
+  `POST .../messages`): Bella first drafts an analysis plan, works through it with more
+  steps (`BELLA_AGENT_DEEP_MAX_STEPS`) and time (`BELLA_AGENT_DEEP_RUN_TIMEOUT_S`), then
+  reviews its draft against the code output (numbers, data issues, method, uncertainty)
+  and fixes what the review finds, once. The plan and the review stream as `plan` and
+  `review` events and are saved with the answer (`analysis`). It uses roughly twice the
+  tokens of a quick answer.
 - **Credentials** are per provider: `BELLA_NVIDIA_API_KEY`, `BELLA_OPENAI_API_KEY`,
   `BELLA_AZURE_OPENAI_API_KEY` with `BELLA_AZURE_OPENAI_ENDPOINT` (models are deployment
   names), `BELLA_GEMINI_API_KEY`, `BELLA_ANTHROPIC_API_KEY`. A job you set whose provider

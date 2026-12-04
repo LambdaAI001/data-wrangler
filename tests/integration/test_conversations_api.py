@@ -167,7 +167,7 @@ async def test_abandoned_pending_turn_does_not_block_forever(live: LiveApp) -> N
     generator = scripted(tool_call("run_python", code="print(1)"), answer("ok"))
     async with live.client(generator, FakeExecutor()) as client:
         conversation_id = await new_conversation(client)
-        stale = timedelta(seconds=live.settings.agent_run_timeout_s + 60)
+        stale = timedelta(seconds=live.settings.longest_turn_s + 60)  # deep turns run longer
         await _add_pending_user_message(live, conversation_id, stale)
 
         events = await ask(client, conversation_id, "Hello again")

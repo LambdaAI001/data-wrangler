@@ -177,7 +177,9 @@ async def post_message(
     if not settings.llm_configured:
         raise AgentUnavailableError("The language model is not configured.")
     request_id = structlog.contextvars.get_contextvars().get("request_id")
-    message_id = await service.start_turn(workspace, conversation_id, payload.content, request_id)
+    message_id = await service.start_turn(
+        workspace, conversation_id, payload.content, request_id, mode=payload.mode
+    )
     first: StreamItem = (
         "message_start",
         {"user_message_id": str(message_id), "conversation_id": str(conversation_id)},
@@ -251,7 +253,7 @@ def _stream(
             first,
             heartbeat_s=heartbeat_s,
             # Queue wait plus the run itself; a turn never waits longer than this.
-            give_up_after_s=settings.agent_run_timeout_s + settings.turn_queue_timeout_s,
+            give_up_after_s=settings.longest_turn_s + settings.turn_queue_timeout_s,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,

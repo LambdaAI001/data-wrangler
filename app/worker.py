@@ -17,7 +17,7 @@ import structlog
 from haystack.components.generators.chat.types import ChatGenerator
 
 from app.agent.follow_ups import FollowUpSuggester
-from app.agent.llm import build_chat_generator, build_follow_ups_generator
+from app.agent.llm import build_chat_generator, build_deep_generator, build_follow_ups_generator
 from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -58,6 +58,14 @@ async def load_detector(settings: Settings) -> PiiDetector | None:
         return None
     logger.info("privacy_detector_ready", model=settings.privacy_spacy_model)
     return detector
+
+
+def _deep_generator(settings: Settings, stack: AsyncExitStack) -> ChatGenerator | None:
+    """Deep analysis's own model when one is configured; None uses the main generator."""
+    deep = build_deep_generator(settings)
+    if deep is not None:
+        stack.push_async_callback(deep.close_async)  # type: ignore[attr-defined]
+    return deep
 
 
 def _follow_up_suggester(
@@ -111,6 +119,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
                     settings.worker_cache_max_bytes,
                 ),
                 detector,
+                _deep_generator(settings, stack),
             ),
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),

@@ -18,7 +18,8 @@ from haystack.components.generators.chat.types import ChatGenerator
 from haystack.dataclasses import ChatMessage, ChatRole
 
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
-from app.agent.events import EmitEvent, PrivacyEvent
+from app.agent.deep import REVISE_PROMPT, DeepAnalysis, Plan, with_plan
+from app.agent.events import EmitEvent, PlanEvent, PrivacyEvent, ReviewEvent
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
@@ -35,6 +36,8 @@ from app.privacy.session import PrivacySession
 logger = structlog.get_logger(__name__)
 
 _MAX_STEPS = "max_agent_steps"
+
+Mode = Literal["quick", "deep"]
 
 
 class AgentUnavailableError(ServiceUnavailableError):
@@ -61,6 +64,8 @@ class AgentOutcome:
     reprompted: bool = False
     privacy: PrivacySession | None = None
     """The answer's privacy session (masking summary; reused to mask follow-ups)."""
+    analysis: dict[str, Any] | None = None
+    """Deep analysis only: ``{"mode": "deep", "plan": [...], "review": {...}}``."""
 
 
 class AgentService:
@@ -72,6 +77,7 @@ class AgentService:
         storage: ObjectStore,
         parquet: ParquetSource | None = None,
         detector: PiiDetector | None = None,
+        deep_generator: ChatGenerator | None = None,
     ) -> None:
         """``parquet`` is a shared cache (workers); without one each run downloads afresh."""
         self._settings = settings
@@ -80,6 +86,7 @@ class AgentService:
         self._storage = storage
         self._parquet = parquet
         self._detector = detector
+        self._deep_generator = deep_generator
 
     @property
     def available(self) -> bool:
@@ -93,11 +100,15 @@ class AgentService:
         datasets: Sequence[Dataset],
         record_artifact: RecordArtifact,
         emit: EmitEvent,
+        mode: Mode = "quick",
     ) -> AgentOutcome:
         """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
         Safety net: if the model answers without running any code, it is asked once to
         verify its answer with run_python before the answer is accepted.
+
+        Deep mode plans first, gets more steps, and has the draft reviewed (and revised once
+        when the review finds issues) before answering; see app.agent.deep.
         """
         if self._generator is None:
             raise AgentUnavailableError("The language model is not configured.")
@@ -116,13 +127,23 @@ class AgentService:
                 stream.emit,
                 self._settings,
             )
+            deep = mode == "deep"
+            model = (self._deep_generator if deep else None) or self._generator
+            generator = privacy.guard(model) if privacy else model
+            planner = DeepAnalysis(generator) if deep else None
+            plan = await planner.plan(question, views) if planner else Plan()
+            if plan.steps:
+                await stream.emit(PlanEvent(steps=plan.steps))
             agent = Agent(
-                chat_generator=privacy.guard(self._generator) if privacy else self._generator,
+                chat_generator=generator,
                 tools=toolbox.tools(),
                 system_prompt=SYSTEM_PROMPT,
-                max_agent_steps=self._settings.agent_max_steps,
+                max_agent_steps=(
+                    self._settings.agent_deep_max_steps if deep else self._settings.agent_max_steps
+                ),
             )
-            messages = [*self._history_messages(history), ChatMessage.from_user(question)]
+            asked = with_plan(question, plan.steps) if deep else question
+            messages = [*self._history_messages(history), ChatMessage.from_user(asked)]
             result = await self._run(agent, messages, stream)
             usage = TokenUsage.of_agent_result(result)
             reprompted = False
@@ -137,6 +158,12 @@ class AgentService:
                     agent, [*follow_up, ChatMessage.from_user(VERIFY_PROMPT)], stream
                 )
                 usage = usage + TokenUsage.of_agent_result(result)
+            analysis: dict[str, Any] | None = None
+            if planner is not None:
+                result, analysis, extra = await self._review(
+                    planner, plan, question, toolbox, result, agent, stream
+                )
+                usage = usage + plan.usage + extra
             if privacy is not None:
                 await privacy.annotate(toolbox.trace, question)
 
@@ -157,6 +184,7 @@ class AgentService:
             verified=toolbox.successful_code_runs > 0,
             reprompted=reprompted,
             privacy=privacy,
+            analysis=analysis,
         )
         logger.info(
             "agent_answered",
@@ -168,6 +196,36 @@ class AgentService:
             latency_ms=outcome.latency_ms,
         )
         return outcome
+
+    async def _review(
+        self,
+        planner: DeepAnalysis,
+        plan: Plan,
+        question: str,
+        toolbox: AgentToolbox,
+        result: dict[str, Any],
+        agent: Agent,
+        stream: AnswerStream,
+    ) -> tuple[dict[str, Any], dict[str, Any], TokenUsage]:
+        """Review the draft; revise once if the reviewer found issues."""
+        if result.get("exit_reason") == _MAX_STEPS:
+            return result, {"mode": "deep", "plan": plan.steps, "review": None}, TokenUsage()
+        draft = (result["last_message"].text or "").strip()
+        review = await planner.review(question, plan.steps, toolbox.trace, draft)
+        usage = review.usage
+        revised = bool(review.issues)
+        # Before the revision streams, so the user sees why the draft is being replaced.
+        await stream.emit(ReviewEvent(ok=review.ok, issues=review.issues, revised=revised))
+        if revised:
+            logger.info("deep_answer_revised", issues=len(review.issues))
+            await stream.reset()
+            follow_up = [m for m in result["messages"] if not m.is_from(ChatRole.SYSTEM)]
+            issues = "\n".join(f"- {issue}" for issue in review.issues)
+            prompt = ChatMessage.from_user(REVISE_PROMPT.format(issues=issues))
+            result = await self._run(agent, [*follow_up, prompt], stream)
+            usage = usage + TokenUsage.of_agent_result(result)
+        record = {"ok": review.ok, "issues": review.issues, "revised": revised}
+        return result, {"mode": "deep", "plan": plan.steps, "review": record}, usage
 
     async def _privacy(
         self, views: Sequence[Any], source: ParquetSource, emit: EmitEvent

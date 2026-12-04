@@ -3,7 +3,7 @@
  * timeline shared by live turns and saved messages. No React here, so it is unit-tested.
  */
 import type { StreamEvent } from "@/api/sse";
-import type { Message, PrivacySummary } from "@/api/types";
+import type { Message, PrivacySummary, ReviewInfo } from "@/api/types";
 
 export type StepStatus = "running" | "done" | "failed";
 
@@ -63,6 +63,9 @@ export interface LiveTurn {
   followUps: string[];
   /** Personal data masked so far (null until the first report, or when protection is off). */
   privacy: PrivacySummary | null;
+  /** Deep analysis: the plan, then the self-review. */
+  plan: string[];
+  review: ReviewInfo | null;
   done: boolean;
 }
 
@@ -78,6 +81,8 @@ export function newLiveTurn(question: string, startedAt: number): LiveTurn {
     error: null,
     followUps: [],
     privacy: null,
+    plan: [],
+    review: null,
     done: false,
   };
 }
@@ -174,6 +179,17 @@ export function applyEvent(turn: LiveTurn, { event, data }: StreamEvent): LiveTu
       for (const [type, count] of Object.entries(counts)) if (typeof count === "number") clean[type] = count;
       return { ...turn, privacy: { counts: clean, total: num(data.total) ?? 0 } };
     }
+    case "plan":
+      return { ...turn, plan: Array.isArray(data.steps) ? data.steps.map(String) : [] };
+    case "review":
+      return {
+        ...turn,
+        review: {
+          ok: Boolean(data.ok),
+          issues: Array.isArray(data.issues) ? data.issues.map(String) : [],
+          revised: Boolean(data.revised),
+        },
+      };
     case "follow_ups": {
       const questions = Array.isArray(data.questions) ? data.questions.map(String).filter(Boolean) : [];
       return { ...turn, followUps: questions.slice(0, 3) };

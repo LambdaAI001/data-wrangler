@@ -138,6 +138,15 @@ class Settings(LLMSettings):
     agent_history_messages: int = Field(default=20, ge=0)
     agent_tool_result_max_chars: int = Field(default=8_000, ge=500)
     agent_run_timeout_s: float = Field(default=600.0, gt=0)
+    agent_deep_max_steps: int = Field(default=40, ge=1)
+    """Deep analysis: more room to plan, work and revise."""
+    agent_deep_run_timeout_s: float = Field(default=1500.0, gt=0)
+
+    @property
+    def longest_turn_s(self) -> float:
+        """The longest a turn may run (deep analysis included)."""
+        return max(self.agent_run_timeout_s, self.agent_deep_run_timeout_s)
+
     privacy_enabled: bool = True
     """Mask personal data (Presidio) in everything sent to the language model."""
     privacy_spacy_model: str = "en_core_web_lg"

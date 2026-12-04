@@ -22,10 +22,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { PrivacySummary } from "@/api/types";
+import type { PrivacySummary, ReviewInfo } from "@/api/types";
 import { ModelViewSwitch } from "@/features/privacy/ModelView";
 import { PrivacyStep } from "@/features/privacy/PrivacyStep";
 import { cn } from "@/lib/utils";
+
+import { PlanRow, ReviewRow } from "./AnalysisSteps";
 
 import {
   codeOf,
@@ -186,13 +188,17 @@ export interface StepTimelineProps {
   onOpen?: (callId: string, tab: PanelTab) => void;
   /** Personal data masked for this answer; shown as the first step. */
   privacy?: PrivacySummary | null;
+  /** Deep analysis: the plan (first) and the self-review (last). */
+  plan?: readonly string[];
+  review?: ReviewInfo | null;
 }
 
 /** The agent's work for one answer: a live plan while running, a collapsed summary after. */
-export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen, privacy }: StepTimelineProps) {
+export function StepTimeline(props: StepTimelineProps) {
+  const { entries, artifacts, live, elapsedMs, onOpen, privacy, plan = [], review = null } = props;
   const [open, setOpen] = useState(live);
   const steps = entries.filter((e): e is Step => e.kind === "step");
-  if (entries.length === 0) return null;
+  if (entries.length === 0 && plan.length === 0) return null;
 
   return (
     <ChainOfThought open={open} onOpenChange={setOpen} className="space-y-0">
@@ -201,6 +207,11 @@ export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen, priv
       </ChainOfThoughtHeader>
       <ChainOfThoughtContent className="mt-3 rounded-xl border bg-muted/20 p-3">
         <ol className="m-0 list-none p-0" aria-label="Steps">
+          {plan.length > 0 && (
+            <li className="group/steps">
+              <PlanRow steps={plan} />
+            </li>
+          )}
           {privacy && (
             <li className="group/steps">
               <PrivacyStep summary={privacy} />
@@ -223,6 +234,11 @@ export function StepTimeline({ entries, artifacts, live, elapsedMs, onOpen, priv
               </motion.li>
             ))}
           </AnimatePresence>
+          {review && (
+            <li className="group/steps">
+              <ReviewRow review={review} />
+            </li>
+          )}
         </ol>
       </ChainOfThoughtContent>
     </ChainOfThought>

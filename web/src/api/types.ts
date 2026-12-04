@@ -99,6 +99,19 @@ export interface PrivacySummary {
   revealed?: boolean;
 }
 
+export interface ReviewInfo {
+  ok: boolean;
+  issues: string[];
+  /** The draft was revised to fix the issues. */
+  revised: boolean;
+}
+
+export interface AnalysisRecord {
+  mode: "deep";
+  plan: string[];
+  review: ReviewInfo | null;
+}
+
 export interface MaskedValue {
   token: string;
   value: string;
@@ -148,6 +161,8 @@ export interface Message {
   feedback?: Feedback | null;
   /** Personal data masked before the model saw it (null when protection was off). */
   privacy?: PrivacySummary | null;
+  /** Deep analysis only: the plan followed and the self-review. */
+  analysis?: AnalysisRecord | null;
   created_at: string;
 }
 

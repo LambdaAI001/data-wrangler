@@ -39,9 +39,12 @@ This starts the following services:
 | API | <http://localhost:8000> (docs at `/docs`) |
 | Keycloak (login) | <http://localhost:8080>, admin console user `admin` / `admin` |
 | MinIO console | <http://localhost:9001> |
-| Grafana (traces, metrics, logs; optional) | <http://localhost:3001>, dashboard "Bella" |
 | Worker | Processes uploads and answers questions; no port |
 | Code sandbox | Internal only; reachable from workers alone |
+
+Grafana (traces, metrics, logs) is opt-in: set `BELLA_OTEL_ENABLED=true` in `.env` and run
+`docker compose --profile observability up -d`. It opens at <http://localhost:3001>
+(dashboard "Bella"; `BELLA_GRAFANA_PORT` changes the port).
 
 It also runs Postgres, Redis and the migrations. Add workers with
 `docker compose up -d --scale worker=3`.

@@ -1,40 +1,52 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ChevronRightIcon, ShieldCheckIcon } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { SearchIcon } from "lucide-react";
+import { useMemo, useState } from "react";
 
 import { api } from "../api/client";
 import type { Dataset, Page as ApiPage } from "../api/types";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { atLeast, useWorkspace } from "../hooks";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { fileKind, formatBytes, formatCount, relativeTime } from "@/features/datasets/format";
+import { DatasetCard } from "@/features/datasets/DatasetCard";
+import { type DatasetSort, SORT_LABELS, filterDatasets } from "@/features/datasets/dataset-list";
+import { formatBytes } from "@/features/datasets/format";
 import { ImportDialog } from "@/features/datasets/ImportDialog";
-import { StatusPill } from "@/features/datasets/StatusPill";
 import { UploadZone } from "@/features/datasets/UploadZone";
+import { useReadyNotice } from "@/features/datasets/useReadyNotice";
 import { EmptyState, Page, PageHeader } from "@/features/shell/page";
 import { Pager } from "@/features/shell/Pager";
 
 export { formatBytes };
 
 const PAGE_SIZE = 24;
+/** The API's largest page: search and sort run over this many datasets in the browser. */
+const LOADED = 200;
 
 export function DatasetsPage() {
   const { workspace, role } = useWorkspace();
   const canWrite = atLeast(role, "member");
   const [offset, setOffset] = useState(0);
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<DatasetSort>("recent");
   const datasets = useQuery({
-    queryKey: ["datasets", workspace?.id, "list", offset],
-    queryFn: () => api<ApiPage<Dataset>>(`/api/v1/datasets?limit=${PAGE_SIZE}&offset=${offset}`),
+    queryKey: ["datasets", workspace?.id, "list"],
+    queryFn: () => api<ApiPage<Dataset>>(`/api/v1/datasets?limit=${LOADED}`),
     enabled: !!workspace,
-    placeholderData: keepPreviousData,
     // Uploads finish in the background: poll while anything is still being processed.
-    refetchInterval: (query) =>
-      query.state.data?.items.some((d) => d.status === "processing" || d.status === "uploaded")
-        ? 2000
-        : false,
+    refetchInterval: (q) =>
+      q.state.data?.items.some((d) => d.status === "processing" || d.status === "uploaded") ? 2000 : false,
   });
-  const items = datasets.data?.items ?? [];
+  const all = datasets.data?.items;
+  useReadyNotice(all);
+  const total = datasets.data?.total ?? 0;
+  const shown = useMemo(() => filterDatasets(all ?? [], query, sort), [all, query, sort]);
+  const page = shown.slice(offset, offset + PAGE_SIZE);
+  const update = (next: () => void) => {
+    next();
+    setOffset(0);
+  };
 
   return (
     <Page>
@@ -52,7 +64,7 @@ export function DatasetsPage() {
 
       {datasets.isPending ? (
         <DatasetSkeletons />
-      ) : items.length === 0 && offset === 0 ? (
+      ) : !all || all.length === 0 ? (
         <EmptyState
           title="No datasets yet"
           description={
@@ -63,84 +75,51 @@ export function DatasetsPage() {
         />
       ) : (
         <>
-          <ul
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
-            aria-busy={datasets.isFetching && datasets.isPlaceholderData}
-          >
-            {items.map((d) => (
-              <li key={d.id}>
-                <DatasetCard dataset={d} />
-              </li>
-            ))}
-          </ul>
-          <Pager
-            label="Datasets"
-            offset={offset}
-            limit={PAGE_SIZE}
-            count={items.length}
-            total={datasets.data?.total ?? 0}
-            onChange={setOffset}
-          />
+          <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                type="search"
+                value={query}
+                onChange={(event) => update(() => setQuery(event.target.value))}
+                placeholder="Search datasets by name or file"
+                aria-label="Search datasets"
+                className="pl-8"
+              />
+            </div>
+            <Select value={sort} onValueChange={(value) => update(() => setSort(value as DatasetSort))}>
+              <SelectTrigger className="sm:w-44" aria-label="Sort datasets">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(SORT_LABELS) as DatasetSort[]).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {SORT_LABELS[key]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {total > all.length && (
+            <p className="mb-3 text-xs text-muted-foreground">
+              Search and sort cover the {all.length.toLocaleString()} most recently added of {total.toLocaleString()} datasets.
+            </p>
+          )}
+          {shown.length === 0 ? (
+            <EmptyState title="No matching datasets" description={`Nothing matches “${query.trim()}”. Try another name.`} />
+          ) : (
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {page.map((d) => (
+                <li key={d.id}>
+                  <DatasetCard dataset={d} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <Pager label="Datasets" offset={offset} limit={PAGE_SIZE} count={page.length} total={shown.length} onChange={setOffset} />
         </>
       )}
     </Page>
-  );
-}
-
-function DatasetCard({ dataset: d }: { dataset: Dataset }) {
-  const kind = fileKind(d);
-  return (
-    <Link
-      to={`/datasets/${d.id}`}
-      className="group flex h-full flex-col gap-3 rounded-xl border bg-card p-4 transition-[border-color,box-shadow] outline-none hover:border-primary/30 hover:shadow-sm focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      <div className="flex items-start gap-3">
-        <span className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${kind.tone}`} aria-hidden="true">
-          <kind.icon className="size-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium group-hover:text-primary">{d.name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {d.connection_id ? "Database import" : d.original_filename}
-            {d.sheet_name ? ` · ${d.sheet_name}` : ""}
-          </p>
-        </div>
-        <StatusPill status={d.status} />
-      </div>
-      {d.status === "failed" && d.error_message ? (
-        <p className="line-clamp-2 text-xs text-destructive">{d.error_message}</p>
-      ) : (
-        <dl className="grid grid-cols-3 gap-2 text-xs">
-          <Stat label="Rows" value={formatCount(d.row_count)} />
-          <Stat label="Columns" value={formatCount(d.column_count)} />
-          <Stat label={d.connection_id ? "Source" : "Size"} value={d.connection_id ? kind.label : formatBytes(d.size_bytes)} />
-        </dl>
-      )}
-      <div className="mt-auto flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {kind.label} · updated <time dateTime={d.updated_at}>{relativeTime(d.updated_at)}</time>
-        </span>
-        {d.personal_data && d.personal_data.length > 0 && (
-          <span
-            className="ml-auto mr-1 inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400"
-            title="Personal data in this dataset is masked before anything is sent to the AI model."
-          >
-            <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
-            Personal data protected
-          </span>
-        )}
-        <ChevronRightIcon className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-      </div>
-    </Link>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0 rounded-md bg-muted/60 px-2 py-1.5">
-      <dt className="text-[0.65rem] tracking-wide text-muted-foreground uppercase">{label}</dt>
-      <dd className="truncate font-medium tabular-nums">{value}</dd>
-    </div>
   );
 }
 

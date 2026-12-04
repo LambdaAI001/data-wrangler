@@ -1,24 +1,23 @@
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import { CheckIcon, DatabaseIcon, SparklesIcon } from "lucide-react";
+import { SparklesIcon } from "lucide-react";
 import { motion } from "motion/react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import { api } from "@/api/client";
 import type { DatasetDetail } from "@/api/types";
 import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
-import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PrivacyNote } from "@/features/privacy/PrivacyNote";
-import { cn } from "@/lib/utils";
 
 import { Composer } from "./Composer";
 import { useReadyDatasets } from "./ConversationView";
 import { BellaHero } from "./Mascot";
 import { suggestQuestions, type ProfiledDataset } from "./suggestions";
+import { WelcomeDatasets } from "./WelcomeDatasets";
 
 /** How many datasets' profiles feed the starter questions. */
 const PROFILE_LIMIT = 3;
@@ -62,7 +61,8 @@ export function NewChat() {
     mutationFn: () =>
       api<{ id: string }>("/api/v1/conversations", {
         method: "POST",
-        body: JSON.stringify({ dataset_ids: selected }),
+        // Only datasets that are ready: a stale id from an old link would fail the request.
+        body: JSON.stringify({ dataset_ids: datasets.isPending ? selected : chips.map((c) => c.id) }),
       }),
   });
 
@@ -136,79 +136,34 @@ export function NewChat() {
             </div>
           </div>
 
-          <section className="mt-6 w-full space-y-2" aria-labelledby="pick-datasets">
-            <div className="flex items-center justify-between gap-2">
-              <h2 id="pick-datasets" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <DatabaseIcon className="size-3.5" aria-hidden="true" />
-                {selected.length === 0
-                  ? "Using all ready datasets"
-                  : `Using ${selected.length} selected dataset${selected.length === 1 ? "" : "s"}`}
-              </h2>
-              {selected.length > 0 && (
-                <Button type="button" variant="link" size="xs" onClick={() => setSelected([])}>
-                  Use all
-                </Button>
-              )}
-            </div>
-            {datasets.isPending ? (
-              <div className="flex gap-2">
-                <Skeleton className="h-7 w-28 rounded-full" />
-                <Skeleton className="h-7 w-24 rounded-full" />
-                <Skeleton className="h-7 w-32 rounded-full" />
-              </div>
-            ) : ready.length === 0 ? (
-              <p className="rounded-xl border border-dashed px-4 py-3 text-sm text-muted-foreground">
-                No datasets yet. Drop a CSV, Excel, JSON or Parquet file on the box above, or{" "}
-                <Link to="/datasets" className="font-medium text-brand underline-offset-2 hover:underline">
-                  manage datasets
-                </Link>
-                .
-              </p>
-            ) : (
-              <ul className="m-0 flex max-h-32 list-none flex-wrap gap-1.5 overflow-y-auto p-0" aria-label="Datasets">
-                {ready.map((d) => {
-                  const on = selected.includes(d.id);
-                  return (
-                    <li key={d.id}>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-pressed={on}
-                        onClick={() => toggle(d.id)}
-                        className={cn(
-                          "rounded-full font-normal",
-                          on && "border-brand/50 bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand",
-                        )}
-                        title={d.row_count !== null ? `${d.row_count.toLocaleString("en-US")} rows` : undefined}
-                      >
-                        {on ? <CheckIcon aria-hidden="true" /> : <DatabaseIcon aria-hidden="true" />}
-                        {d.name}
-                      </Button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
+          <WelcomeDatasets
+            ready={ready}
+            loading={datasets.isPending}
+            selected={selected}
+            onToggle={toggle}
+            onUseAll={() => setSelected([])}
+          />
 
-          <section className="mt-6 w-full space-y-2" aria-labelledby="starter-questions">
-            <h2 id="starter-questions" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <SparklesIcon className="size-3.5" aria-hidden="true" /> Try asking
-            </h2>
-            {profilesLoading && profileIds.length > 0 ? (
-              <div className="flex gap-2">
-                <Skeleton className="h-7 w-56 rounded-full" />
-                <Skeleton className="h-7 w-44 rounded-full" />
-              </div>
-            ) : (
-              <Suggestions className="pb-1">
-                {suggestions.map((s) => (
-                  <Suggestion key={s} suggestion={s} onClick={start} disabled={create.isPending} className="font-normal" />
-                ))}
-              </Suggestions>
-            )}
-          </section>
+          {/* No data yet: WelcomeDatasets says what to do first; there is nothing to suggest. */}
+          {(ready.length > 0 || datasets.isPending) && (
+            <section className="mt-6 w-full space-y-2" aria-labelledby="starter-questions">
+              <h2 id="starter-questions" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <SparklesIcon className="size-3.5" aria-hidden="true" /> Try asking
+              </h2>
+              {profilesLoading && profileIds.length > 0 ? (
+                <div className="flex gap-2">
+                  <Skeleton className="h-7 w-56 rounded-full" />
+                  <Skeleton className="h-7 w-44 rounded-full" />
+                </div>
+              ) : (
+                <Suggestions className="pb-1">
+                  {suggestions.map((s) => (
+                    <Suggestion key={s} suggestion={s} onClick={start} disabled={create.isPending} className="font-normal" />
+                  ))}
+                </Suggestions>
+              )}
+            </section>
+          )}
         </div>
       </ScrollArea>
     </div>

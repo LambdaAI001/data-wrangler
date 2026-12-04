@@ -3,13 +3,14 @@ import {
   ArrowLeftIcon,
   CircleAlertIcon,
   Columns3Icon,
+  EllipsisIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
   Rows3Icon,
   ScanSearchIcon,
   Trash2Icon,
 } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 
@@ -18,6 +19,12 @@ import type { DatasetDetail, ProfileColumn } from "../api/types";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { atLeast, useWorkspace } from "../hooks";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -29,6 +36,7 @@ import {
   summarizeProfile,
 } from "@/features/datasets/format";
 import { ColumnCard } from "@/features/datasets/ColumnCard";
+import { askAboutHref } from "@/features/datasets/DatasetCard";
 import { StatusPill } from "@/features/datasets/StatusPill";
 import { PersonalDataNotice } from "@/features/privacy/PersonalData";
 import { ConfirmDialog } from "@/features/shell/ConfirmDialog";
@@ -41,6 +49,7 @@ export function DatasetDetailPage() {
   const { role } = useWorkspace();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [deleting, setDeleting] = useState(false);
   const detail = useQuery({
     queryKey: ["dataset", datasetId],
     queryFn: () => api<DatasetDetail>(`/api/v1/datasets/${datasetId}`),
@@ -127,7 +136,7 @@ export function DatasetDetailPage() {
           <>
             {d.status === "ready" && (
               <Button asChild>
-                <Link to={`/chat?datasets=${d.id}`}>
+                <Link to={askAboutHref(d.id)}>
                   <MessageSquarePlusIcon data-icon="inline-start" />
                   Ask about it
                 </Link>
@@ -140,13 +149,23 @@ export function DatasetDetailPage() {
               </Button>
             )}
             {canWrite && (
-              <ConfirmDialog
-                trigger={
-                  <Button variant="destructive">
-                    <Trash2Icon data-icon="inline-start" />
-                    Delete
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="icon" aria-label="More dataset actions">
+                    <EllipsisIcon />
                   </Button>
-                }
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+                    <Trash2Icon /> Delete dataset…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {canWrite && (
+              <ConfirmDialog
+                open={deleting}
+                onOpenChange={setDeleting}
                 title={`Delete ${d.name}?`}
                 description="The dataset and its file are removed for everyone in this workspace. Conversations that used it keep their answers but can't run new code on it."
                 confirmLabel="Delete dataset"

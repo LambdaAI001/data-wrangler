@@ -111,7 +111,7 @@ class ConversationRepository:
     async def list_for_user(
         self, workspace_id: uuid.UUID, user_id: uuid.UUID, *, limit: int, offset: int
     ) -> tuple[list[tuple[Conversation, int, datetime]], int]:
-        """The user's conversations, most recently active first, with message counts."""
+        """The user's conversations with message counts: pinned first, then latest active."""
         count = func.count(Message.id)
         last_activity = func.coalesce(func.max(Message.created_at), Conversation.created_at)
         statement = (
@@ -119,7 +119,9 @@ class ConversationRepository:
             .outerjoin(Message, Message.conversation_id == Conversation.id)
             .where(Conversation.workspace_id == workspace_id, Conversation.created_by == user_id)
             .group_by(Conversation.id)
-            .order_by(last_activity.desc(), Conversation.id)
+            .order_by(
+                Conversation.pinned_at.desc().nulls_last(), last_activity.desc(), Conversation.id
+            )
             .limit(limit)
             .offset(offset)
         )

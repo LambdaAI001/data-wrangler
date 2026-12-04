@@ -62,6 +62,30 @@ async def test_audit_log_pages_with_before(live: LiveApp) -> None:
     assert {e["id"] for e in first_page}.isdisjoint({e["id"] for e in rest})
 
 
+async def test_audit_log_filters_by_actor_action_and_time(live: LiveApp) -> None:
+    bob = await live.add_user(WorkspaceRole.ADMIN, "bob@example.com")
+    url = f"/api/v1/workspaces/{live.workspace_id}/audit-events"
+    async with live.client(None) as owner:
+        await owner.post("/api/v1/conversations", json={})
+        await owner.post("/api/v1/conversations", json={})
+    async with live.client(None, as_user=bob) as admin:
+        await admin.post("/api/v1/conversations", json={})
+        everything = (await admin.get(url)).json()
+        by_bob = (await admin.get(url, params={"actor": str(bob.id)})).json()
+        created = (await admin.get(url, params={"action": "conversation.created"})).json()
+        system = (await admin.get(url, params={"actor": "system"})).json()
+        newest = everything[0]["created_at"]
+        recent = (await admin.get(url, params={"since": newest})).json()
+        bad = await admin.get(url, params={"actor": "someone"})
+
+    assert [e["actor_id"] for e in by_bob] == [str(bob.id)]
+    assert len(created) == 3
+    assert {e["action"] for e in created} == {"conversation.created"}
+    assert all(e["actor_id"] is None for e in system)
+    assert [e["id"] for e in recent] == [everything[0]["id"]]
+    assert bad.status_code == 422
+
+
 async def test_members_cannot_read_the_audit_log(live: LiveApp) -> None:
     member = await live.add_user(WorkspaceRole.MEMBER, "mia@example.com")
     async with live.client(None, as_user=member) as client:

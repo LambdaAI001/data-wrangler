@@ -131,6 +131,7 @@ function WorkspacesTable({ search }: { search: string }) {
                   <TableRow key={w.id}>
                     <TableCell className="pl-4">
                       <p className="font-medium">{w.name}</p>
+                      {w.owner_email && <p className="text-xs text-muted-foreground">Owner: {w.owner_email}</p>}
                       <p className="text-xs text-muted-foreground">
                         Created {new Date(w.created_at).toLocaleDateString()} ·{" "}
                         <span title={w.id}>

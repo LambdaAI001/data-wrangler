@@ -2,7 +2,7 @@ import type { AuditEvent } from "../../api/types";
 import { AUDIT_PAGE_SIZE, humanizeAction, nextAuditCursor } from "./Audit";
 import { parseBudget } from "./BudgetDialog";
 import { budgetState, costHint, formatCost } from "./Usage";
-import { detailLabel, detailValue, filterAudit, resourceHref } from "./audit-format";
+import { NO_FILTER, auditQuery, detailLabel, detailValue, resourceHref } from "./audit-format";
 
 describe("parseBudget", () => {
   it("treats blank as no budget", () => {
@@ -108,17 +108,19 @@ describe("readable audit events", () => {
     expect(resourceHref(ev({ resource_type: "conversation", action: "conversation.deleted" }))).toBeNull();
   });
 
-  it("filters by person, action and period", () => {
+  it("asks the server to filter by person, action and period", () => {
     const now = new Date("2026-12-04T12:00:00Z").getTime();
-    const events = [
-      ev({ id: "a" }),
-      ev({ id: "b", actor_id: null, action: "dataset.processed" }),
-      ev({ id: "c", created_at: "2026-11-01T00:00:00Z" }),
-    ];
-    const ids = (f: Parameters<typeof filterAudit>[1]) => filterAudit(events, f, now).map((e) => e.id);
-    expect(ids({ actor: "system", action: "", period: "all" })).toEqual(["b"]);
-    expect(ids({ actor: "", action: "dataset.deleted", period: "all" })).toEqual(["a", "c"]);
-    expect(ids({ actor: "", action: "", period: "week" })).toEqual(["a", "b"]);
+    expect(auditQuery(NO_FILTER, 50, undefined, now)).toBe("limit=50");
+    const query = new URLSearchParams(
+      auditQuery({ actor: "system", action: "dataset.deleted", period: "week" }, 50, "2026-12-01T00:00:00Z", now),
+    );
+    expect(Object.fromEntries(query)).toEqual({
+      limit: "50",
+      before: "2026-12-01T00:00:00Z",
+      actor: "system",
+      action: "dataset.deleted",
+      since: "2026-11-27T12:00:00.000Z",
+    });
   });
 });
 

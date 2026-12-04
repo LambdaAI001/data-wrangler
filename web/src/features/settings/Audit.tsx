@@ -12,13 +12,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { relativeTime } from "../datasets/format";
 import {
+  AUDIT_ACTIONS,
   type AuditFilter,
   type AuditPeriod,
   NO_FILTER,
   PERIOD_LABELS,
+  auditQuery,
   detailLabel,
   detailValue,
-  filterAudit,
   humanizeAction,
   resourceHref,
 } from "./audit-format";
@@ -40,13 +41,14 @@ export function nextAuditCursor(lastPage: AuditEvent[], limit: number = AUDIT_PA
 const ANY = "any";
 
 export function Audit({ workspaceId }: { workspaceId: string }) {
+  const [filter, setFilter] = useState<AuditFilter>(NO_FILTER);
   const events = useInfiniteQuery({
-    queryKey: ["audit", workspaceId],
+    queryKey: ["audit", workspaceId, filter],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => {
-      const before = pageParam ? `&before=${encodeURIComponent(pageParam)}` : "";
-      return api<AuditEvent[]>(`/api/v1/workspaces/${workspaceId}/audit-events?limit=${AUDIT_PAGE_SIZE}${before}`);
-    },
+    queryFn: ({ pageParam }) =>
+      api<AuditEvent[]>(
+        `/api/v1/workspaces/${workspaceId}/audit-events?${auditQuery(filter, AUDIT_PAGE_SIZE, pageParam, Date.now())}`,
+      ),
     getNextPageParam: (lastPage) => nextAuditCursor(lastPage),
   });
   const members = useQuery({
@@ -58,17 +60,18 @@ export function Audit({ workspaceId }: { workspaceId: string }) {
     const m = members.data?.find((x) => x.user_id === id);
     return m?.name ?? m?.email ?? `User ${id.slice(0, 8)}`;
   };
-  const all = events.data?.pages.flat() ?? [];
-  const [filter, setFilter] = useState<AuditFilter>(NO_FILTER);
-  const shown = filterAudit(all, filter, Date.now());
-  const actors = [...new Set(all.map((e) => e.actor_id ?? "system"))];
-  const actions = [...new Set(all.map((e) => e.action))].sort();
+  const shown = events.data?.pages.flat() ?? [];
   const filtered = Boolean(filter.actor || filter.action) || filter.period !== "all";
+  // Everyone who can appear: current members, background work, and anyone already listed.
+  const actors = [
+    ...new Set([...(members.data ?? []).map((m) => m.user_id), "system", ...shown.map((e) => e.actor_id ?? "system")]),
+  ];
+  const actions = [...new Set<string>([...AUDIT_ACTIONS, ...shown.map((e) => e.action)])].sort();
 
   return (
     <div className="space-y-3">
       <ErrorNotice error={events.error} />
-      {all.length > 0 && (
+      {(shown.length > 0 || filtered) && (
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Select
             value={filter.actor || ANY}
@@ -121,11 +124,6 @@ export function Audit({ workspaceId }: { workspaceId: string }) {
           )}
         </div>
       )}
-      {filtered && events.hasNextPage && (
-        <p className="text-xs text-muted-foreground">
-          Filters apply to the {all.length} events loaded so far. Load older events to search further back.
-        </p>
-      )}
       <div className="overflow-hidden rounded-xl border bg-card">
         {events.isPending ? (
           <ul className="divide-y">
@@ -139,7 +137,7 @@ export function Audit({ workspaceId }: { workspaceId: string }) {
         ) : shown.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-12 text-center text-sm text-muted-foreground">
             <HistoryIcon className="size-6" aria-hidden="true" />
-            {all.length === 0 ? "No activity recorded yet." : "No events match these filters."}
+            {filtered ? "No events match these filters." : "No activity recorded yet."}
           </div>
         ) : (
           <ol className="divide-y" aria-label="Audit events, newest first">
@@ -197,7 +195,7 @@ export function Audit({ workspaceId }: { workspaceId: string }) {
           </Button>
         </div>
       )}
-      {!events.hasNextPage && all.length > 0 && (
+      {!events.hasNextPage && shown.length > 0 && (
         <p className="text-center text-xs text-muted-foreground">That's everything.</p>
       )}
     </div>

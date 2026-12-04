@@ -58,6 +58,16 @@ export function DatasetDetailPage() {
     },
   });
 
+  async function saveNote(column: string, text: string) {
+    const notes = { ...(detail.data?.column_notes ?? {}), [column]: text };
+    const saved = await api<DatasetDetail>(`/api/v1/datasets/${datasetId}/column-notes`, {
+      method: "PUT",
+      body: JSON.stringify({ notes }),
+    });
+    queryClient.setQueryData(["dataset", datasetId], saved);
+    toast.success(text ? `Saved the description of ${column}` : `Removed the description of ${column}`);
+  }
+
   async function remove(name: string) {
     await api(`/api/v1/datasets/${datasetId}`, { method: "DELETE" });
     toast.success(`Deleted ${name}`);
@@ -179,11 +189,21 @@ export function DatasetDetailPage() {
             <SectionTitle id="columns" count={d.profile.columns.length}>
               Columns
             </SectionTitle>
+            <p className="mb-3 text-sm text-muted-foreground">
+              {canWrite
+                ? "Describe what a column means, its unit or its codes: Bella reads these descriptions before it analyses the data."
+                : "Descriptions written by your workspace: Bella reads them before it analyses the data."}
+            </p>
             <PersonalDataNotice columns={d.profile.columns} />
             <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {d.profile.columns.map((c) => (
                 <li key={c.name}>
-                  <ColumnCard column={c} rowCount={d.profile!.row_count} />
+                  <ColumnCard
+                    column={c}
+                    rowCount={d.profile!.row_count}
+                    note={d.column_notes?.[c.name] ?? ""}
+                    onSaveNote={canWrite ? (text) => saveNote(c.name, text) : undefined}
+                  />
                 </li>
               ))}
             </ul>

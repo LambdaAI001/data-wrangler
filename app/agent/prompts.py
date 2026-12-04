@@ -38,6 +38,15 @@ it, choose a method that fits the question, and say how sure the answer is.
   `statsmodels.api` / `statsmodels.formula.api` (regression, time series), `sklearn`
   (clustering, scaling, models) and `lifelines` (survival analysis).
 
+## The organisation's definitions
+- A question may come with a workspace glossary, and `describe_dataset` may show column
+  descriptions written by the data's owners. They are how this organisation defines its
+  terms and columns: follow them over your own assumptions or industry defaults.
+- When you apply a glossary definition, say so in the answer, for example "Using your
+  workspace definition of loss ratio (claims paid / earned premium)".
+- If a definition cannot be computed from the data (a column it needs is missing), say
+  what is missing and do not substitute a different definition silently.
+
 ## Method
 1. Understand the data first: what one row is, the time span, the keys. Look for problems
    before computing: duplicate rows or keys, missing or suppressed values, outliers,

@@ -1,4 +1,5 @@
 import {
+  BookOpenIcon,
   BuildingIcon,
   DatabaseIcon,
   MessagesSquareIcon,
@@ -21,12 +22,13 @@ export interface NavItem {
 const CHAT: NavItem = { label: "Chat", to: "/chat", icon: MessagesSquareIcon, keywords: ["conversations", "ask"] };
 const DATASETS: NavItem = { label: "Datasets", to: "/datasets", icon: TableIcon, keywords: ["files", "upload", "data"] };
 const CONNECTIONS: NavItem = { label: "Connections", to: "/connections", icon: DatabaseIcon, keywords: ["database", "sql", "import"] };
+const GLOSSARY: NavItem = { label: "Glossary", to: "/glossary", icon: BookOpenIcon, keywords: ["definitions", "terms", "metrics"] };
 const WORKSPACE: NavItem = { label: "Workspace", to: "/settings", icon: BuildingIcon, keywords: ["members", "usage", "budget", "audit", "settings"] };
 const ADMIN: NavItem = { label: "Platform admin", to: "/admin", icon: ShieldCheckIcon, keywords: ["admin", "users", "workspaces"] };
 
 /** The pages the caller may open, in sidebar order. */
 export function navItems(role: Role | null, isPlatformAdmin: boolean): NavItem[] {
-  const items = [CHAT, DATASETS, CONNECTIONS];
+  const items = [CHAT, DATASETS, GLOSSARY, CONNECTIONS];
   if (atLeast(role, "admin")) items.push(WORKSPACE);
   if (isPlatformAdmin) items.push(ADMIN);
   return items;

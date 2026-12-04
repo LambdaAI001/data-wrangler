@@ -11,6 +11,7 @@ from app.db.models.conversation import (
     conversation_datasets,
 )
 from app.db.models.dataset import Dataset, DatasetStatus
+from app.db.models.glossary import GlossaryTerm
 from app.db.models.job import Job, JobStatus
 from app.db.models.user import User, WorkspaceMembership, WorkspaceRole
 from app.db.models.workspace import Workspace
@@ -23,6 +24,7 @@ __all__ = [
     "DataConnection",
     "Dataset",
     "DatasetStatus",
+    "GlossaryTerm",
     "Job",
     "JobStatus",
     "Message",

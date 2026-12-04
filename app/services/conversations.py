@@ -10,6 +10,7 @@ import structlog
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.glossary import GlossaryEntry
 from app.agent.service import HistoryMessage
 from app.auth.permissions import Permission
 from app.core.config import Settings
@@ -27,6 +28,7 @@ from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
 from app.services.audit import AuditLog
+from app.services.glossary import glossary_entries
 from app.services.usage import UsageService
 from app.services.workspaces import WorkspaceContext
 
@@ -58,6 +60,7 @@ class Turn:
     question: str
     history: list[HistoryMessage]
     datasets: list[Dataset]
+    glossary: list[GlossaryEntry] = field(default_factory=list)
 
 
 class ConversationService:
@@ -320,4 +323,5 @@ class TurnLoader:
                 if row.position < message.position and row.content and row.error_message is None
             ],
             datasets=list(datasets),
+            glossary=await glossary_entries(self._session, conversation.workspace_id),
         )

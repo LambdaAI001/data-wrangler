@@ -3,9 +3,18 @@ import type { ProfileColumn } from "@/api/types";
 import { Progress } from "@/components/ui/progress";
 import { PersonalDataBadge } from "@/features/privacy/PersonalData";
 
+import { ColumnNote } from "./ColumnNote";
 import { dtypeMeta, formatShare } from "./format";
 
-export function ColumnCard({ column: c, rowCount }: { column: ProfileColumn; rowCount: number }) {
+interface ColumnCardProps {
+  column: ProfileColumn;
+  rowCount: number;
+  note?: string;
+  /** Absent when the viewer can't edit descriptions. */
+  onSaveNote?: (text: string) => Promise<void>;
+}
+
+export function ColumnCard({ column: c, rowCount, note = "", onSaveNote }: ColumnCardProps) {
   const meta = dtypeMeta(c.dtype);
   const missingShare = rowCount > 0 ? c.null_count / rowCount : 0;
   return (
@@ -26,6 +35,7 @@ export function ColumnCard({ column: c, rowCount }: { column: ProfileColumn; row
           </p>
         </div>
       </div>
+      <ColumnNote column={c.name} note={note} onSave={onSaveNote} />
       {c.pii && <PersonalDataBadge type={c.pii} />}
       <dl className="grid grid-cols-2 gap-2 text-xs">
         <div>

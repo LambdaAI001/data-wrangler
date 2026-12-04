@@ -131,6 +131,15 @@ Bella runs on any of five providers, chosen per job in `.env` (see `.env.example
   and fixes what the review finds, once. The plan and the review stream as `plan` and
   `review` events and are saved with the answer (`analysis`). It uses roughly twice the
   tokens of a quick answer.
+- **Workspace glossary** (the Glossary page; `/api/v1/glossary`) and **column
+  descriptions** (on a dataset's page; `PUT /api/v1/datasets/{id}/column-notes`): how the
+  organisation defines its terms and what columns mean. Members, admins and owners edit
+  them, everyone reads them, and every change is audited (without the text). Bella
+  receives the glossary with each question, terms the question uses first, up to
+  `BELLA_AGENT_GLOSSARY_MAX_CHARS`; it applies a definition and says so in its answer.
+  Column descriptions come with `describe_dataset`. Both travel in messages the privacy
+  guard masks, never in the system prompt. A workspace holds up to
+  `BELLA_GLOSSARY_MAX_TERMS` terms.
 - **Credentials** are per provider: `BELLA_NVIDIA_API_KEY`, `BELLA_OPENAI_API_KEY`,
   `BELLA_AZURE_OPENAI_API_KEY` with `BELLA_AZURE_OPENAI_ENDPOINT` (models are deployment
   names), `BELLA_GEMINI_API_KEY`, `BELLA_ANTHROPIC_API_KEY`. A job you set whose provider

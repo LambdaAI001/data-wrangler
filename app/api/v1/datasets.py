@@ -10,10 +10,12 @@ from app.api.deps import (
     DatasetReader,
     DatasetServiceDep,
     DatasetWriter,
+    GlossaryServiceDep,
     limit_uploads,
 )
 from app.schemas.connections import DatasetImport
 from app.schemas.datasets import DatasetDetail, DatasetList, DatasetRead, DatasetUploadResponse
+from app.schemas.glossary import ColumnNotesUpdate
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -95,6 +97,22 @@ async def get_dataset(
     dataset_id: uuid.UUID, workspace: DatasetReader, service: DatasetServiceDep
 ) -> DatasetDetail:
     return DatasetDetail.model_validate(await service.get(workspace, dataset_id))
+
+
+@router.put("/{dataset_id}/column-notes", response_model=DatasetDetail)
+async def set_column_notes(
+    dataset_id: uuid.UUID,
+    payload: ColumnNotesUpdate,
+    workspace: DatasetWriter,
+    service: DatasetServiceDep,
+    glossary: GlossaryServiceDep,
+) -> DatasetDetail:
+    """Describe what columns mean (replaces all descriptions). Bella reads them with the
+    dataset's profile and follows them over its own assumptions."""
+    dataset = await service.get(workspace, dataset_id)
+    return DatasetDetail.model_validate(
+        await glossary.set_column_notes(workspace, dataset, payload.notes)
+    )
 
 
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)

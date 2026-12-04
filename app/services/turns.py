@@ -140,6 +140,7 @@ class TurnRunner:
                     record_artifact=record_artifact,
                     emit=emit,
                     mode=mode,
+                    glossary=turn.glossary,
                 )
         except AppError as exc:
             error = (exc.code, exc.message)

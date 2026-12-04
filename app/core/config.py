@@ -155,6 +155,9 @@ class Settings(LLMSettings):
     """Suggest three follow-up questions after each answer (one short extra model call)."""
     follow_ups_timeout_s: float = Field(default=30.0, gt=0)
     agent_max_datasets: int = Field(default=50, ge=1)
+    agent_glossary_max_chars: int = Field(default=12_000, ge=0)
+    """Glossary text sent with each question (about 3k tokens); terms it uses go first."""
+    glossary_max_terms: int = Field(default=500, ge=1)
 
     # Conversations
     message_max_chars: int = Field(default=10_000, ge=1)

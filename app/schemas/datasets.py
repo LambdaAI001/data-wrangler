@@ -38,6 +38,8 @@ class DatasetDetail(DatasetRead):
 
     profile: dict[str, Any] | None
     source_query: str | None = None
+    column_notes: dict[str, str] | None = None
+    """Column descriptions written by people; Bella reads them with the profile."""
 
 
 class DatasetList(BaseModel):

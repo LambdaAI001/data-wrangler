@@ -73,9 +73,9 @@ class AgentToolbox:
             Tool(
                 name="describe_dataset",
                 description=(
-                    "Describe one dataset: column names and dtypes, null and unique counts, "
-                    "non-numeric codes in numeric-looking text columns, sample rows and a "
-                    "numeric summary."
+                    "Describe one dataset: column descriptions written by its owners (when "
+                    "set), column names and dtypes, null and unique counts, non-numeric codes "
+                    "in numeric-looking text columns, sample rows and a numeric summary."
                 ),
                 parameters={
                     "type": "object",
@@ -191,8 +191,16 @@ class AgentToolbox:
         wanted = reference.strip()
         for dataset in self._datasets:
             if wanted in (dataset.variable, dataset.name):
+                notes = (
+                    {"column_descriptions": dataset.column_notes} if dataset.column_notes else {}
+                )
                 return json.dumps(
-                    {"variable": dataset.variable, "name": dataset.name, **dataset.profile},
+                    {
+                        "variable": dataset.variable,
+                        "name": dataset.name,
+                        **notes,
+                        **dataset.profile,
+                    },
                     ensure_ascii=False,
                     default=str,
                 )

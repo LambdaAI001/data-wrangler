@@ -58,6 +58,8 @@ export interface DatasetDetail extends Dataset {
     pii_scanned?: boolean;
   } | null;
   source_query: string | null;
+  /** Column descriptions written by people; Bella reads them with the profile. */
+  column_notes?: Record<string, string> | null;
 }
 
 export interface Page<T> {
@@ -248,4 +250,14 @@ export interface AdminUser {
   name: string | null;
   created_at: string;
   workspaces: number;
+}
+
+/** A workspace definition Bella applies when a question uses the term or a synonym. */
+export interface GlossaryTerm {
+  id: string;
+  term: string;
+  definition: string;
+  synonyms: string[];
+  created_at: string;
+  updated_at: string;
 }

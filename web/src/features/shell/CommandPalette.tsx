@@ -23,11 +23,9 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
-  CommandShortcut,
 } from "@/components/ui/command";
 import { Spinner } from "@/components/ui/spinner";
 import { useTheme } from "@/lib/theme";
-import { THEMES } from "./AppSidebar";
 import type { NavItem } from "./nav";
 import { RoleBadge } from "./RoleBadge";
 import { conversationTitle } from "../chat/conversation-groups";
@@ -61,7 +59,7 @@ interface CommandPaletteProps {
 export function CommandPalette({ open, onOpenChange, items, workspaces, currentWorkspace }: CommandPaletteProps) {
   const navigate = useNavigate();
   const switchWorkspace = useSwitchWorkspace();
-  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const workspaceId = currentWorkspace?.id;
 
   // Fetched only while the palette is open, under their own keys (other pages page these lists).
@@ -109,26 +107,6 @@ export function CommandPalette({ open, onOpenChange, items, workspaces, currentW
               <UploadIcon />
               Upload a dataset
             </CommandItem>
-            {THEMES.map(({ value, label, icon: Icon }) => (
-              <CommandItem
-                key={value}
-                value={`Theme: ${label}`}
-                keywords={["theme", "appearance", "dark", "light", "mode"]}
-                onSelect={() => run(() => setTheme(value))}
-              >
-                <Icon />
-                Theme: {label}
-                {theme === value && <CommandShortcut>Current</CommandShortcut>}
-              </CommandItem>
-            ))}
-            <CommandItem
-              value="Toggle theme"
-              keywords={["dark", "light", "mode"]}
-              onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}
-            >
-              {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
-              Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
-            </CommandItem>
           </CommandGroup>
 
           <CommandSeparator />
@@ -140,27 +118,6 @@ export function CommandPalette({ open, onOpenChange, items, workspaces, currentW
               </CommandItem>
             ))}
           </CommandGroup>
-
-          {workspaces.length > 1 && (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading="Switch workspace">
-                {workspaces.map((w) => (
-                  <CommandItem
-                    key={w.id}
-                    value={`Workspace ${w.name} ${w.id}`}
-                    keywords={["switch", "workspace"]}
-                    disabled={w.id === workspaceId}
-                    onSelect={() => run(() => switchWorkspace(w.id))}
-                  >
-                    <BuildingIcon />
-                    <span className="truncate">{w.name}</span>
-                    <RoleBadge role={w.role} className="ml-auto" />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </>
-          )}
 
           {(conversations.data?.items.length ?? 0) > 0 && (
             <>
@@ -198,6 +155,39 @@ export function CommandPalette({ open, onOpenChange, items, workspaces, currentW
               </CommandGroup>
             </>
           )}
+
+          {workspaces.length > 1 && (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="Switch workspace">
+                {workspaces.map((w) => (
+                  <CommandItem
+                    key={w.id}
+                    value={`Workspace ${w.name} ${w.id}`}
+                    keywords={["switch", "workspace"]}
+                    disabled={w.id === workspaceId}
+                    onSelect={() => run(() => switchWorkspace(w.id))}
+                  >
+                    <BuildingIcon />
+                    <span className="truncate">{w.name}</span>
+                    <RoleBadge role={w.role} className="ml-auto" />
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          )}
+
+          <CommandSeparator />
+          <CommandGroup heading="Appearance">
+            <CommandItem
+              value="Toggle theme"
+              keywords={["theme", "appearance", "dark", "light", "mode"]}
+              onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}
+            >
+              {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+              Switch to {resolvedTheme === "dark" ? "light" : "dark"} theme
+            </CommandItem>
+          </CommandGroup>
 
           {loading && (
             <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">

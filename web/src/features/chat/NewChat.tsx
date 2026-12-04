@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { api } from "@/api/client";
 import type { DatasetDetail } from "@/api/types";
-import { Suggestion, Suggestions } from "@/components/ai-elements/suggestion";
+import { Suggestion } from "@/components/ai-elements/suggestion";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -156,11 +156,19 @@ export function NewChat() {
                   <Skeleton className="h-7 w-44 rounded-full" />
                 </div>
               ) : (
-                <Suggestions className="pb-1">
+                // Stacked on phones (a sideways-scrolling row hides the second question), wrapped above.
+                <ul className="m-0 flex list-none flex-col items-start gap-1.5 p-0 sm:flex-row sm:flex-wrap">
                   {suggestions.map((s) => (
-                    <Suggestion key={s} suggestion={s} onClick={start} disabled={create.isPending} className="font-normal" />
+                    <li key={s} className="max-w-full">
+                      <Suggestion
+                        suggestion={s}
+                        onClick={start}
+                        disabled={create.isPending}
+                        className="h-auto min-h-8 max-w-full justify-start py-1.5 text-left font-normal whitespace-normal"
+                      />
+                    </li>
                   ))}
-                </Suggestions>
+                </ul>
               )}
             </section>
           )}

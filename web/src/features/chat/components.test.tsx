@@ -149,9 +149,25 @@ describe("ArtifactViewer", () => {
     expect(img).toHaveAttribute("src", "blob:chart");
     expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/artifacts\/a1$/);
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe("Bearer tok");
-    fireEvent.click(screen.getByRole("button", { name: "Open chart in the results panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show this chart" }));
     expect(onOpen).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Download image" })).toBeInTheDocument();
+  });
+
+  it("enlarges an inline chart on click instead of repeating it in the panel", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    fetchMock.mockImplementation(async () => new Response(new Blob(["png"]), { headers: { "Content-Type": "image/png" } }));
+    wrap(<ArtifactViewer artifactId="a1" />);
+    await screen.findByRole("img", { name: "Chart produced by the analysis" });
+    fireEvent.click(screen.getByRole("button", { name: "Enlarge chart" }));
+    expect(await screen.findByRole("dialog", { name: "Chart" })).toBeInTheDocument();
   });
 
   it("refuses a Vega-Lite spec that loads external data", async () => {
@@ -161,7 +177,8 @@ describe("ArtifactViewer", () => {
     );
     wrap(<ArtifactViewer artifactId="a2" />);
     expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveTextContent("blocked");
-    expect(screen.getByRole("button", { name: "Download SVG" })).toBeInTheDocument();
+    // PNG and SVG are labeled items in one download menu.
+    expect(screen.getByRole("button", { name: "Download chart" })).toHaveAttribute("aria-haspopup", "menu");
   });
 
   it("shows a placeholder when the artifact cannot be loaded", async () => {

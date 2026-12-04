@@ -152,8 +152,8 @@ export function Usage({ workspaceId, workspaceName, isOwner }: UsageProps) {
         <Stat
           icon={CoinsIcon}
           label="Estimated cost"
-          value={report ? formatCost(report.total.cost_usd) : null}
-          hint={report && report.total.unpriced_answers > 0 ? `${report.total.unpriced_answers} answers unpriced` : "At list prices"}
+          value={report ? (report.total.cost_usd === null ? "Not priced" : formatCost(report.total.cost_usd)) : null}
+          hint={report ? costHint(report.total.cost_usd, report.total.unpriced_answers) : "At list prices"}
         />
       </div>
 
@@ -199,6 +199,16 @@ export function Usage({ workspaceId, workspaceName, isOwner }: UsageProps) {
       </section>
     </div>
   );
+}
+
+/** Why the cost is missing or partial: prices are server settings, set per model. */
+export function costHint(cost: string | null, unpriced: number): string {
+  if (unpriced === 0) return "At list prices";
+  const answers = unpriced === 1 ? "1 answer" : `${unpriced.toLocaleString("en-US")} answers`;
+  const where = "A platform admin sets model prices on the server (BELLA_LLM_PRICES).";
+  return cost === null
+    ? `No price is set for the model used, so cost can't be estimated. ${where}`
+    : `Leaves out ${answers} whose model has no price set. ${where}`;
 }
 
 function Stat({ icon: Icon, label, value, hint }: { icon: typeof CoinsIcon; label: string; value: string | null; hint: string }) {
@@ -307,7 +317,7 @@ function UsageTable({ rows, label, groupBy }: { rows: UsageRow[]; label: (key: s
               <td className="px-4 py-2 text-right">{g.answers.toLocaleString()}</td>
               <td className="px-4 py-2 text-right">{g.prompt_tokens.toLocaleString()}</td>
               <td className="px-4 py-2 text-right">{g.completion_tokens.toLocaleString()}</td>
-              <td className="px-4 py-2 text-right">{g.cost_usd !== null ? formatCost(g.cost_usd) : "unpriced"}</td>
+              <td className="px-4 py-2 text-right">{g.cost_usd !== null ? formatCost(g.cost_usd) : "No price set"}</td>
             </tr>
           ))}
         </tbody>

@@ -59,12 +59,6 @@ export function Layout() {
           <SidebarTrigger aria-label="Toggle navigation" />
           <Separator orientation="vertical" className="mx-1 h-4 data-vertical:self-center" />
           <span className="min-w-0 truncate text-sm font-medium">{current?.label ?? "Bella"}</span>
-          {workspace && (
-            <span className="hidden min-w-0 truncate text-sm text-muted-foreground sm:inline">
-              <span aria-hidden="true" className="mx-1.5">/</span>
-              {workspace.name}
-            </span>
-          )}
           <Button
             variant="outline"
             size="sm"

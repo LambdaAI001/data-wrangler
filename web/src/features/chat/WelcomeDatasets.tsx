@@ -61,7 +61,7 @@ export function WelcomeDatasets({ ready, loading, selected, onToggle, onUseAll }
             {shown.map((d) => {
               const on = selected.includes(d.id);
               return (
-                <li key={d.id} className="min-w-0">
+                <li key={d.id} className="max-w-full min-w-0">
                   <Button
                     type="button"
                     variant="outline"
@@ -69,7 +69,7 @@ export function WelcomeDatasets({ ready, loading, selected, onToggle, onUseAll }
                     aria-pressed={on}
                     onClick={() => onToggle(d.id)}
                     className={cn(
-                      "max-w-72 rounded-full font-normal",
+                      "max-w-full rounded-full font-normal sm:max-w-72",
                       on && "border-brand/50 bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand",
                     )}
                     title={d.row_count !== null ? `${d.name} · ${d.row_count.toLocaleString("en-US")} rows` : d.name}

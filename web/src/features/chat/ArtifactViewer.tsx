@@ -5,6 +5,12 @@ import type { View } from "vega";
 
 import { Button } from "@/components/ui/button";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -86,6 +92,9 @@ export function ArtifactViewer({ artifactId, mode = "inline", onOpen, className 
     );
   }
   const data = artifact.data;
+  // Inline, a click enlarges the chart; the results panel would only show it a second time.
+  const open = onOpen ?? (mode === "inline" ? () => setEnlarged(true) : undefined);
+  const openLabel = onOpen ? "Show this chart" : "Enlarge chart";
 
   async function downloadVega(format: "png" | "svg") {
     const view = viewRef.current;
@@ -112,15 +121,17 @@ export function ArtifactViewer({ artifactId, mode = "inline", onOpen, className 
         </ToolbarButton>
       )}
       {data.kind === "vegalite" ? (
-        <>
-          <ToolbarButton label="Download PNG" onClick={() => void downloadVega("png")}>
-            <DownloadIcon />
-            <span className="sr-only">PNG</span>
-          </ToolbarButton>
-          <ToolbarButton label="Download SVG" onClick={() => void downloadVega("svg")}>
-            <span className="text-[0.65rem] font-semibold">SVG</span>
-          </ToolbarButton>
-        </>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label="Download chart">
+              <DownloadIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => void downloadVega("png")}>Download PNG</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void downloadVega("svg")}>Download SVG</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       ) : (
         <BlobDownloadButton artifactId={artifactId} data={data} />
       )}
@@ -130,7 +141,7 @@ export function ArtifactViewer({ artifactId, mode = "inline", onOpen, className 
   return (
     <figure className={cn("group/chart relative m-0 w-full", className)}>
       {mode !== "inline" && <div className="mb-2 flex justify-end">{toolbar}</div>}
-      <ArtifactBody data={data} artifactId={artifactId} onView={onView} mode={mode} onOpen={onOpen} />
+      <ArtifactBody data={data} artifactId={artifactId} onView={onView} mode={mode} onOpen={open} openLabel={openLabel} />
       {mode === "inline" && toolbar}
       <Dialog open={enlarged} onOpenChange={setEnlarged}>
         <DialogContent className="sm:max-w-5xl">
@@ -170,12 +181,14 @@ function ArtifactBody({
   onView,
   mode,
   onOpen,
+  openLabel,
 }: {
   data: LoadedArtifact;
   artifactId: string;
   onView: (view: View | null) => void;
   mode: NonNullable<ArtifactViewerProps["mode"]>;
   onOpen?: () => void;
+  openLabel: string;
 }) {
   const imageUrl = useObjectUrl(data.kind === "image" ? data.blob : null);
   const frame = cn(
@@ -210,7 +223,7 @@ function ArtifactBody({
   }
 
   if (mode === "inline" && onOpen) {
-    // The chart itself stays interactive (tooltips); a keyboard-reachable button opens the panel.
+    // The chart itself stays interactive (tooltips); a keyboard-reachable button does the same.
     return (
       <div className={frame} onClick={onOpen}>
         {body}
@@ -222,7 +235,7 @@ function ArtifactBody({
           }}
           className="sr-only focus:not-sr-only focus:mt-2 focus:inline-block focus:rounded-md focus:px-2 focus:py-1 focus:text-sm focus:ring-2 focus:ring-ring"
         >
-          Open chart in the results panel
+          {openLabel}
         </button>
       </div>
     );

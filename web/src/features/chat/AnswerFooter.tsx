@@ -22,6 +22,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { valuesLabel } from "@/features/privacy/policy";
 import { cn } from "@/lib/utils";
@@ -114,17 +115,19 @@ function CopyAction({ text }: { text: string }) {
 function ExportAction({ conversationId }: { conversationId: string }) {
   return (
     <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Export conversation">
-              <FileDownIcon />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent>Export conversation</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent align="start">
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Export conversation"
+          className="h-8 gap-1.5 px-2 font-normal"
+        >
+          <FileDownIcon />
+          Export
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
         <ExportMenuItems conversationId={conversationId} />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -135,23 +138,25 @@ function DetailsAction({ meta }: { meta: AnswerMeta }) {
   const rows = metaRows(meta);
   if (rows.length === 0) return null;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
+    // A popover, not a tooltip: it opens on click, so it works on touch screens too.
+    <Popover>
+      <PopoverTrigger asChild>
         <Button type="button" variant="ghost" size="icon-sm" aria-label={`Answer details: ${formatMeta(meta)}`}>
           <InfoIcon />
         </Button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-72">
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-auto max-w-72 p-3">
+        <p className="mb-1.5 text-xs font-medium">Answer details</p>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
           {rows.map(([label, value]) => (
             <div key={label} className="contents">
-              <dt className="opacity-70">{label}</dt>
+              <dt className="text-muted-foreground">{label}</dt>
               <dd className="m-0 font-medium break-all">{value}</dd>
             </div>
           ))}
         </dl>
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -236,9 +241,17 @@ export function AnswerFooter(props: AnswerFooterProps) {
       {privacy && <PrivacyBadge privacy={privacy} />}
       <MessageActions className="ml-auto gap-0.5 text-muted-foreground">
         {onRewrite && (
-          <MessageAction tooltip="Rewrite: ask this again" onClick={onRewrite}>
-            <RotateCcwIcon />
-          </MessageAction>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onRewrite}
+            title="Ask this question again"
+            className="h-8 gap-1.5 px-2 font-normal"
+          >
+            <RotateCcwIcon aria-hidden="true" />
+            Rewrite
+          </Button>
         )}
         {messageId && <FeedbackActions conversationId={conversationId} messageId={messageId} initial={feedback} />}
         <CopyAction text={content} />

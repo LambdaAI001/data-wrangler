@@ -6,10 +6,19 @@ they cannot drift from the files. The core cases are here; each business domain 
 HR, operations, marketing, retail, insurance) defines its own in ``domains/``.
 """
 
-from tests.evals.domains import finance, hr, insurance, marketing, operations, retail
+from tests.evals.domains import (
+    customers,
+    finance,
+    growth,
+    hr,
+    insurance,
+    marketing,
+    operations,
+    retail,
+)
 from tests.evals.model import EvalCase, Expect
 
-DOMAINS = (finance, hr, operations, marketing, retail, insurance)
+DOMAINS = (finance, hr, operations, marketing, retail, insurance, growth, customers)
 
 STATS_NZ = "annual-balance-sheets-2007-2025-provisional.csv"
 

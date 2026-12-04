@@ -15,6 +15,7 @@ dependencies = [
     "google-genai-haystack>=8.0.1",
     "haystack-ai>=3.5.0",
     "httpx>=0.29.0",
+    "lifelines>=0.30.0",
     "markdown-it-py>=4.3.0",
     "matplotlib>=3.11.2",
     "nvidia-haystack>=3.0.2",
@@ -38,7 +39,10 @@ dependencies = [
     "python-docx>=1.2.0",
     "python-multipart>=0.0.34",
     "redis>=8.2.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
     "sqlalchemy[asyncio]>=2.1.9",
+    "statsmodels>=0.15.0",
     "structlog>=26.1.0",
     "uvicorn[standard]>=0.55.0",
     "vl-convert-python==1.9.0.post1",
@@ -75,7 +79,10 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "botocore.*", "pyarrow.*", "pymysql.*", "pymssql.*"]
+module = [
+    "aioboto3.*", "botocore.*", "pyarrow.*", "pymysql.*", "pymssql.*",
+    "lifelines.*", "scipy.*", "sklearn.*", "statsmodels.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

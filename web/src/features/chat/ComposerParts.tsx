@@ -1,17 +1,21 @@
 /** Presentational pieces of the composer: upload and mention chips, @ menu, drop overlay. */
 import {
   AtSignIcon,
+  BrainCircuitIcon,
   CheckCircle2Icon,
   DatabaseIcon,
   FileUpIcon,
   LoaderCircleIcon,
   XCircleIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
+import { useAnalysisMode, type AnalysisMode } from "./analysis-mode";
 import type { Upload } from "./uploads";
 import type { MentionOption } from "./useMentionMenu";
 
@@ -109,6 +113,48 @@ export function DropOverlay() {
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-brand bg-background/90 text-sm font-medium text-brand">
       <FileUpIcon className="size-4" aria-hidden="true" /> Drop to add it as a dataset
+    </div>
+  );
+}
+
+/** Quick or Deep analysis, remembered across conversations. */
+export function ModeToggle() {
+  const [mode, setMode] = useAnalysisMode();
+  const options: { value: AnalysisMode; label: string; hint: string; icon: typeof ZapIcon }[] = [
+    { value: "quick", label: "Quick", hint: "Fast answers for everyday questions.", icon: ZapIcon },
+    {
+      value: "deep",
+      label: "Deep",
+      hint: "Plans the analysis, checks its own work and fixes issues before answering. Slower; uses more tokens.",
+      icon: BrainCircuitIcon,
+    },
+  ];
+  return (
+    <div role="radiogroup" aria-label="Analysis mode" className="inline-flex rounded-full border bg-muted/40 p-0.5">
+      {options.map(({ value, label, hint, icon: Icon }) => (
+        <Tooltip key={value}>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === value}
+              onClick={() => setMode(value)}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3",
+                mode === value
+                  ? value === "deep"
+                    ? "bg-brand text-brand-foreground shadow-xs"
+                    : "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon aria-hidden="true" />
+              {label}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-60">{hint}</TooltipContent>
+        </Tooltip>
+      ))}
     </div>
   );
 }

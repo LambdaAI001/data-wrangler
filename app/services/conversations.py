@@ -189,6 +189,7 @@ class ConversationService:
         conversation_id: uuid.UUID,
         content: str,
         request_id: str | None = None,
+        mode: str = "quick",
     ) -> uuid.UUID:
         """Save the user's message and queue the agent's answer; returns the message id,
         which also identifies the turn's event stream.
@@ -236,7 +237,7 @@ class ConversationService:
         enqueue(
             self._session,
             TURN_JOB,
-            {"user_message_id": str(message.id), "request_id": request_id},
+            {"user_message_id": str(message.id), "request_id": request_id, "mode": mode},
             max_attempts=1,
         )
         try:
@@ -272,7 +273,7 @@ class ConversationService:
         if last.role is not MessageRole.USER:
             return False
         age = datetime.now(UTC) - last.created_at
-        return age < timedelta(seconds=self._settings.agent_run_timeout_s)
+        return age < timedelta(seconds=self._settings.longest_turn_s)
 
 
 def can_see_conversation(workspace: WorkspaceContext, created_by: uuid.UUID | None) -> bool:

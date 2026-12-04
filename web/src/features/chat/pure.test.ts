@@ -34,6 +34,8 @@ describe("suggestions", () => {
     expect(columnKind("Inst_sector_code", "int64")).toBe("other");
     expect(columnKind("Values", "str", 0.94)).toBe("numeric");
     expect(columnKind("Descriptor", "str", 0)).toBe("category");
+    expect(columnKind("Unnamed: 0", "int64")).toBe("other");
+    expect(columnKind("unnamed: 1", "str")).toBe("other");
   });
 
   it("builds trend, top-N and relationship questions from a profile", () => {

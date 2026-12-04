@@ -9,6 +9,8 @@ export interface ProfiledDataset {
 }
 
 const ID_LIKE = /(^id$|^id_|_id$|^uuid$|^key$|_key$|^index$|^code$|_code$)/i;
+/** pandas' name for a column without a header ("Unnamed: 0"): never worth asking about. */
+const UNNAMED = /^unnamed[:_ ]\s*\d+$/i;
 /** Text columns whose values are at least this share numbers are treated as numbers. */
 const NUMERIC_TEXT = 0.8;
 const DATE_NAME = /(date|month|year|period|quarter|week|day|time|_at$)/i;
@@ -18,7 +20,7 @@ type Kind = "numeric" | "date" | "category" | "other";
 export function columnKind(name: string, dtype: string, numericTextShare?: number): Kind {
   const type = dtype.toLowerCase();
   if (type.startsWith("datetime") || type.startsWith("period")) return "date";
-  if (ID_LIKE.test(name)) return "other";
+  if (ID_LIKE.test(name) || UNNAMED.test(name)) return "other";
   if (/^(u?int|float|decimal|double)/.test(type) || type === "number") {
     // A numeric "year", "month" or "period" column reads better as the time axis.
     return DATE_NAME.test(name) && !/_at$|time/i.test(name) ? "date" : "numeric";

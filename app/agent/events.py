@@ -49,6 +49,22 @@ class PrivacyEvent:
     counts: dict[str, int]
 
 
+@dataclass(frozen=True, slots=True)
+class PlanEvent:
+    """Deep analysis: the plan the agent will follow."""
+
+    steps: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewEvent:
+    """Deep analysis: the self-review of the draft, and whether the answer was revised."""
+
+    ok: bool
+    issues: list[str]
+    revised: bool
+
+
 AgentEvent = (
     ToolCallEvent
     | ToolResultEvent
@@ -56,6 +72,8 @@ AgentEvent = (
     | AnswerDeltaEvent
     | AnswerResetEvent
     | PrivacyEvent
+    | PlanEvent
+    | ReviewEvent
 )
 EmitEvent = Callable[[AgentEvent], Awaitable[None]]
 

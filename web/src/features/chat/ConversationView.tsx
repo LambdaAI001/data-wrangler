@@ -25,6 +25,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { PrivacyNote } from "@/features/privacy/PrivacyNote";
 import { useWorkspace } from "@/hooks";
 
+import { useAnalysisMode } from "./analysis-mode";
 import { Composer } from "./Composer";
 import { conversationTitle } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
@@ -94,6 +95,7 @@ export interface ConversationViewProps {
 export function ConversationView({ id, initialQuestion, onInitialQuestionSent }: ConversationViewProps) {
   const navigate = useNavigate();
   const turn = useTurn(id);
+  const [mode] = useAnalysisMode();
   const { live, awaitingSince, stopAwaiting } = turn;
   const datasets = useReadyDatasets();
   const [deleting, setDeleting] = useState(false);
@@ -116,8 +118,8 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
     if (!initialQuestion || sentInitial.current) return;
     sentInitial.current = true;
     onInitialQuestionSent?.();
-    void send(initialQuestion);
-  }, [initialQuestion, onInitialQuestionSent, send]);
+    void send(initialQuestion, mode);
+  }, [initialQuestion, onInitialQuestionSent, send, mode]);
 
   // Stop polling once the answer has arrived.
   useEffect(() => {
@@ -170,12 +172,12 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
   );
   const restricted = (conversation?.dataset_ids.length ?? 0) > 0;
   const busy = live !== null;
-  const ask = (question: string) => void turn.send(question);
+  const ask = (question: string) => void turn.send(question, mode);
   /** Rewrite is offered on the latest answer only, and not while another answer is running. */
   const rewriteFor = (list: Message[], index: number): (() => void) | undefined => {
     if (busy || index !== list.length - 1) return undefined;
     const question = list.slice(0, index).findLast((m) => m.role === "user")?.content;
-    return question ? () => void turn.send(question) : undefined;
+    return question ? () => void turn.send(question, mode) : undefined;
   };
 
   return (
@@ -254,7 +256,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 sm:px-4 sm:pb-4">
         <Composer
-          onSend={(question) => void turn.send(question)}
+          onSend={(question) => void turn.send(question, mode)}
           busy={busy}
           onStop={turn.stop}
           mentionOptions={mentionOptions}

@@ -15,7 +15,12 @@ from app.core.llm_settings import LLMSettings, Provider
 
 logger = structlog.get_logger(__name__)
 
-__all__ = ["ProviderAdapter", "build_chat_generator", "build_follow_ups_generator"]
+__all__ = [
+    "ProviderAdapter",
+    "build_chat_generator",
+    "build_deep_generator",
+    "build_follow_ups_generator",
+]
 
 
 def _adapted(provider: Provider, model: str, settings: LLMSettings) -> ProviderAdapter:
@@ -52,3 +57,15 @@ def build_follow_ups_generator(settings: LLMSettings) -> ChatGenerator | None:
     if not settings.has_credentials(provider):
         return None
     return _adapted(provider, model, settings)
+
+
+def build_deep_generator(settings: LLMSettings) -> ChatGenerator | None:
+    """The deep analysis job, with the main job's fallback, when it differs from the main
+    model; None means "use the main generator" (the default)."""
+    provider, model = settings.deep_job
+    if (provider, model) == (settings.llm_provider, settings.llm_model):
+        return None
+    if not settings.has_credentials(provider):
+        return None
+    deep = settings.model_copy(update={"llm_provider": provider, "llm_model": model})
+    return build_chat_generator(deep)

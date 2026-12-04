@@ -25,7 +25,7 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 
-import { DropOverlay, MentionChip, MentionMenu, UploadChip } from "./ComposerParts";
+import { DropOverlay, MentionChip, MentionMenu, ModeToggle, UploadChip } from "./ComposerParts";
 import { buildQuestion } from "./mentions";
 import { ACCEPT_ATTRIBUTE, isAcceptedFile, useDatasetUploads } from "./uploads";
 import { useMentionMenu, type MentionOption } from "./useMentionMenu";
@@ -234,7 +234,8 @@ export function Composer({
             >
               <AtSignIcon className="size-4" />
             </PromptInputButton>
-            <span className="hidden pl-1 text-xs text-muted-foreground sm:inline">
+            <ModeToggle />
+            <span className="hidden pl-1 text-xs text-muted-foreground lg:inline">
               Enter to send, Shift+Enter for a new line
             </span>
           </PromptInputTools>

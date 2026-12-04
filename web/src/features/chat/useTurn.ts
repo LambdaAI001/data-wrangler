@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ApiError, apiFetch } from "@/api/client";
 import { readEvents } from "@/api/sse";
 
+import type { AnalysisMode } from "./analysis-mode";
 import { applyEvent, newLiveTurn, type LiveTurn } from "./turn";
 
 /** Plain text of markdown, for a screen-reader announcement. */
@@ -126,14 +127,14 @@ export function useTurn(conversationId: string) {
   );
 
   const send = useCallback(
-    (question: string) =>
+    (question: string, mode: AnalysisMode = "quick") =>
       run(
         question,
         (signal) =>
           apiFetch(`/api/v1/conversations/${conversationId}/messages`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: question }),
+            body: JSON.stringify({ content: question, mode }),
             signal,
           }),
         null,

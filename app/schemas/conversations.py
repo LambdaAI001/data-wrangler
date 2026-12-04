@@ -21,6 +21,10 @@ class ConversationCreate(BaseModel):
 
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1)
+    mode: Literal["quick", "deep"] = Field(
+        default="quick",
+        description="deep: plan first, more steps, and a self-review before answering.",
+    )
 
 
 class FeedbackWrite(BaseModel):
@@ -48,6 +52,9 @@ class MessageRead(BaseModel):
     error_message: str | None
     artifact_ids: list[uuid.UUID] = Field(default_factory=list)
     follow_ups: list[str] | None = None
+    analysis: dict[str, Any] | None = Field(
+        default=None, description="Deep analysis only: the plan and the self-review."
+    )
     privacy: dict[str, Any] | None = Field(
         default=None,
         description="Personal data masked before the model saw it: counts by type, total.",

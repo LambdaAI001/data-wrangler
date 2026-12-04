@@ -1,0 +1,134 @@
+"""Deep analysis: plan, work, review, revise once (scripted model, fake executor)."""
+
+import uuid
+from typing import Any, cast
+
+import pytest
+from haystack.components.generators.chat.types import ChatGenerator
+
+from app.agent.deep import parse_plan, parse_review, with_plan
+from app.agent.events import AgentEvent, PlanEvent, ReviewEvent
+from app.agent.service import AgentOutcome, AgentService
+from app.core.config import Settings
+from app.db.models import Artifact
+from app.executor import ArtifactFile, ExecutionResult
+from tests.fakes import (
+    FakeExecutor,
+    FakeStorage,
+    ScriptedChatGenerator,
+    answer,
+    make_dataset,
+    tool_call,
+)
+
+pytestmark = pytest.mark.anyio
+
+PLAN = "1. Check for duplicate ids\n2. Fit a regression with region controls\n3. Report a CI"
+
+
+def test_plans_are_numbered_steps() -> None:
+    assert parse_plan(f"Here is the plan:\n{PLAN}\n") == [
+        "Check for duplicate ids",
+        "Fit a regression with region controls",
+        "Report a CI",
+    ]
+    assert parse_plan("no steps here") == []
+
+
+def test_reviews_are_read_leniently() -> None:
+    assert parse_review('{"ok": true, "issues": []}') == (True, [])
+    assert parse_review('Result:\n{"ok": false, "issues": ["No CI given"]}') == (
+        False,
+        ["No CI given"],
+    )
+    assert parse_review('{"issues": ["x", "", "y"]}') == (False, ["x", "y"])
+    assert parse_review("not json at all") == (True, [])  # the draft stands
+
+
+def test_the_agent_receives_the_plan_with_the_question() -> None:
+    assert with_plan("Why?", []) == "Why?"
+    asked = with_plan("Why?", ["Check data", "Fit model"])
+    assert asked.startswith("Why?\n\nWork through this analysis plan")
+    assert "1. Check data\n2. Fit model" in asked
+
+
+class DeepRun:
+    def __init__(self, settings: Settings, replies: list[Any]) -> None:
+        self.generator = ScriptedChatGenerator(replies)
+        storage = FakeStorage()
+        storage.objects["balance.parquet"] = b"PAR1"
+        self.events: list[AgentEvent] = []
+        self.service = AgentService(
+            settings,
+            cast(ChatGenerator, self.generator),
+            FakeExecutor(
+                ExecutionResult(stdout="2.58\n"), ExecutionResult(stdout="2.58 [2.45, 2.70]\n")
+            ),
+            storage,
+        )
+
+    async def ask(self) -> AgentOutcome:
+        async def record(file: ArtifactFile) -> Artifact:
+            return Artifact(id=uuid.uuid4(), filename=file.filename, content_type=file.content_type)
+
+        async def emit(event: AgentEvent) -> None:
+            self.events.append(event)
+
+        return await self.service.answer(
+            "What is the effect of spend on sales?",
+            history=[],
+            datasets=[make_dataset("Balance", "balance.parquet")],
+            record_artifact=record,
+            emit=emit,
+            mode="deep",
+        )
+
+
+async def test_deep_turn_plans_reviews_and_revises(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),  # planner
+            tool_call("run_python", code="print(2.58)"),
+            answer("Each 1,000 of spend adds 2.58."),  # draft
+            answer('{"ok": false, "issues": ["Give a confidence interval"]}'),  # reviewer
+            tool_call("run_python", code="print(ci)"),  # revision
+            answer("Each 1,000 of spend adds 2.58 (95% CI 2.45 to 2.70)."),
+        ],
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.answer == "Each 1,000 of spend adds 2.58 (95% CI 2.45 to 2.70)."
+    assert outcome.analysis == {
+        "mode": "deep",
+        "plan": ["Check for duplicate ids", "Fit a regression with region controls", "Report a CI"],
+        "review": {"ok": False, "issues": ["Give a confidence interval"], "revised": True},
+    }
+    plans = [e for e in run.events if isinstance(e, PlanEvent)]
+    reviews = [e for e in run.events if isinstance(e, ReviewEvent)]
+    assert len(plans) == 1
+    assert reviews == [ReviewEvent(ok=False, issues=["Give a confidence interval"], revised=True)]
+    agent_question = run.generator.calls[1][-1].text or ""
+    assert "Work through this analysis plan" in agent_question
+    # Planner and reviewer tokens count too: 6 calls in all.
+    assert len(run.generator.calls) == 6
+    assert outcome.prompt_tokens == 20 + 10 + 20 + 20 + 10 + 20
+
+
+async def test_a_sound_draft_is_kept(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),
+            tool_call("run_python", code="print(2.58)"),
+            answer("Each 1,000 of spend adds 2.58 (95% CI 2.45 to 2.70)."),
+            answer('{"ok": true, "issues": []}'),
+        ],
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.analysis is not None
+    assert outcome.analysis["review"] == {"ok": True, "issues": [], "revised": False}
+    assert len(run.generator.calls) == 4

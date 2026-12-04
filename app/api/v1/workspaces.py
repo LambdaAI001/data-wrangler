@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import UTC, date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, status
 
@@ -160,10 +160,22 @@ async def list_audit_events(
     before: Annotated[
         datetime | None, Query(description="Return events older than this (for paging).")
     ] = None,
+    actor: Annotated[
+        uuid.UUID | Literal["system"] | None,
+        Query(description='Only events by this user id, or "system" for background events.'),
+    ] = None,
+    action: Annotated[
+        str | None, Query(max_length=100, description='Only this action, e.g. "dataset.deleted".')
+    ] = None,
+    since: Annotated[
+        datetime | None, Query(description="Only events at or after this time.")
+    ] = None,
 ) -> list[AuditEventRead]:
-    """Newest first. Owners and admins only."""
+    """Newest first. Owners and admins only. Filters combine; paging still uses ``before``."""
     context = await service.context_for(user, workspace_id)
-    events = await AuditLog(session).list(context, limit=limit, before=before)
+    events = await AuditLog(session).list(
+        context, limit=limit, before=before, actor=actor, action=action, since=since
+    )
     return [AuditEventRead.model_validate(event) for event in events]
 
 

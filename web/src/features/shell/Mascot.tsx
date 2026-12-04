@@ -1,9 +1,9 @@
-import { bellaHuman, bellaRobot, type MascotImage } from "@/lib/assets";
+import { bellaFace, bellaHuman, type MascotImage } from "@/lib/assets";
 import { cn } from "@/lib/utils";
 
 interface MascotProps {
-  /** "robot" in the app; "human" only on the sign-in and welcome screens. */
-  kind?: "robot" | "human";
+  /** "face" (head and shoulders) in the app; "human" (full artwork) on the sign-in screen. */
+  kind?: "face" | "human";
   /** Rendered width in CSS pixels (the image is square), used for `sizes` and to avoid layout shift. */
   size: number;
   /** Empty for decorative use (the default); pass text when the image carries meaning. */
@@ -13,9 +13,9 @@ interface MascotProps {
   priority?: boolean;
 }
 
-/** One of Bella's mascots from the optimized AVIF/WebP set, with fixed dimensions. */
-export function Mascot({ kind = "robot", size, alt = "", className, priority }: MascotProps) {
-  const image: MascotImage = kind === "human" ? bellaHuman : bellaRobot;
+/** Bella's artwork from the optimized AVIF/WebP set, with fixed dimensions. */
+export function Mascot({ kind = "face", size, alt = "", className, priority }: MascotProps) {
+  const image: MascotImage = kind === "human" ? bellaHuman : bellaFace;
   const sizes = `${size}px`;
   return (
     <picture className={cn("block shrink-0", className)}>
@@ -37,7 +37,7 @@ export function Mascot({ kind = "robot", size, alt = "", className, priority }: 
   );
 }
 
-/** The small Bella logo mark: the robot in a rounded tile with Britam's red dot. */
+/** The small Bella logo mark: her face in a rounded tile with Britam's red dot. */
 export function BellaMark({ className }: { className?: string }) {
   return (
     <span

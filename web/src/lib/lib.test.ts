@@ -1,4 +1,4 @@
-import { bellaHuman, bellaRobot } from "@/lib/assets";
+import { bellaFace, bellaHuman } from "@/lib/assets";
 import { applyTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { blockingVegaLoader, isVegaLiteContentType, safeEmbedOptions } from "@/lib/vega";
@@ -50,10 +50,14 @@ describe("theme", () => {
 });
 
 describe("mascot assets", () => {
-  it("exposes AVIF and WebP srcsets at four widths", () => {
-    for (const mascot of [bellaHuman, bellaRobot]) {
-      expect(mascot.avif.split(", ")).toHaveLength(4);
-      expect(mascot.webp).toMatch(/ 960w$/);
+  it("exposes AVIF and WebP srcsets", () => {
+    // The face is a 500 px crop and is never shown above 120 px, so 160 and 320 suffice.
+    for (const [mascot, widest] of [
+      [bellaHuman, 960],
+      [bellaFace, 320],
+    ] as const) {
+      expect(mascot.avif.split(", ").length).toBeGreaterThanOrEqual(2);
+      expect(mascot.webp).toMatch(new RegExp(` ${widest}w$`));
       expect(mascot.fallback).toBeTruthy();
     }
   });

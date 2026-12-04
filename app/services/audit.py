@@ -3,7 +3,7 @@
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,12 +77,30 @@ class AuditLog:
         )
 
     async def list(
-        self, context: WorkspaceContext, *, limit: int, before: datetime | None
+        self,
+        context: WorkspaceContext,
+        *,
+        limit: int,
+        before: datetime | None,
+        actor: uuid.UUID | Literal["system"] | None = None,
+        action: str | None = None,
+        since: datetime | None = None,
     ) -> Sequence[AuditEvent]:
-        """Newest first; pass the last event's ``created_at`` as ``before`` for the next page."""
+        """Newest first; pass the last event's ``created_at`` as ``before`` for the next page.
+
+        ``actor="system"`` matches events with no actor (background work).
+        """
         context.require(Permission.AUDIT_READ)
         statement = select(AuditEvent).where(AuditEvent.workspace_id == context.id)
         if before is not None:
             statement = statement.where(AuditEvent.created_at < before)
+        if since is not None:
+            statement = statement.where(AuditEvent.created_at >= since)
+        if actor == "system":
+            statement = statement.where(AuditEvent.actor_id.is_(None))
+        elif actor is not None:
+            statement = statement.where(AuditEvent.actor_id == actor)
+        if action is not None:
+            statement = statement.where(AuditEvent.action == action)
         statement = statement.order_by(AuditEvent.created_at.desc(), AuditEvent.id).limit(limit)
         return (await self._session.execute(statement)).scalars().all()

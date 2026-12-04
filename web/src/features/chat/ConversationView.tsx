@@ -29,7 +29,7 @@ import { useUpdateConversation } from "./conversation-actions";
 import { conversationTitle } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
 import { LiveTurnView, activityLabel } from "./LiveTurnView";
-import { RobotIllustration, ThinkingIndicator } from "./Mascot";
+import { BellaIllustration, ThinkingIndicator } from "./Mascot";
 import { ExportMenuItems, SavedAssistantMessage, UserMessage } from "./MessageViews";
 import { RenameConversationDialog } from "./RenameConversationDialog";
 import { ScopeMenu } from "./ScopeMenu";
@@ -122,7 +122,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
     const notFound = detail.error instanceof ApiError && detail.error.status === 404;
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <RobotIllustration size={120} className="h-auto w-28" />
+        <BellaIllustration size={120} className="h-auto w-28" />
         <h2 className="text-lg font-semibold">
           {notFound ? "This conversation does not exist" : "Could not load this conversation"}
         </h2>
@@ -216,7 +216,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           <ConversationContent className="mx-auto w-full max-w-3xl gap-8 px-4 pt-6 pb-10">
             {saved.length === 0 && !live && (
               <div className="flex flex-col items-center gap-2 py-16 text-center text-sm text-muted-foreground">
-                <RobotIllustration size={120} className="h-auto w-24" />
+                <BellaIllustration size={120} className="h-auto w-24" />
                 Ask your first question below.
               </div>
             )}

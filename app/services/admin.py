@@ -9,7 +9,15 @@ from sqlalchemy import ColumnElement, Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, NotFoundError
-from app.db.models import Dataset, Message, MessageRole, User, Workspace, WorkspaceMembership
+from app.db.models import (
+    Dataset,
+    Message,
+    MessageRole,
+    User,
+    Workspace,
+    WorkspaceMembership,
+    WorkspaceRole,
+)
 from app.services.audit import AuditLog
 
 
@@ -22,6 +30,8 @@ class WorkspaceSummary:
     datasets: int
     monthly_token_budget: int | None
     tokens_this_month: int
+    # The first owner's email: tells apart workspaces that share a name.
+    owner_email: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,11 +90,26 @@ class AdminService:
             )
             .scalar_subquery()
         )
-        filters: list[ColumnElement[bool]] = [Workspace.name.ilike(f"%{search}%")] if search else []
+        owner_email = (
+            select(User.email)
+            .join(WorkspaceMembership, WorkspaceMembership.user_id == User.id)
+            .where(
+                WorkspaceMembership.workspace_id == Workspace.id,
+                WorkspaceMembership.role == WorkspaceRole.OWNER,
+            )
+            .order_by(WorkspaceMembership.created_at, WorkspaceMembership.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        filters: list[ColumnElement[bool]] = (
+            [Workspace.name.ilike(f"%{search}%") | owner_email.ilike(f"%{search}%")]
+            if search
+            else []
+        )
         if workspace_id is not None:
             filters.append(Workspace.id == workspace_id)
         statement = (
-            select(Workspace, members, datasets, tokens)
+            select(Workspace, members, datasets, tokens, owner_email)
             .where(*filters)
             .order_by(Workspace.created_at.desc(), Workspace.id)
             .limit(limit)
@@ -99,8 +124,9 @@ class AdminService:
                 datasets=int(d),
                 monthly_token_budget=w.monthly_token_budget,
                 tokens_this_month=int(t),
+                owner_email=o,
             )
-            for w, m, d, t in (await self._session.execute(statement)).all()
+            for w, m, d, t, o in (await self._session.execute(statement)).all()
         ]
         total = await self._session.scalar(
             select(func.count()).select_from(Workspace).where(*filters)

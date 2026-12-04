@@ -1,7 +1,7 @@
 import { motion, useReducedMotion } from "motion/react";
 
 import { Shimmer } from "@/components/ai-elements/shimmer";
-import { bellaHuman, bellaRobot, type MascotImage } from "@/lib/assets";
+import { bellaFace, bellaHuman, type MascotImage } from "@/lib/assets";
 import { cn } from "@/lib/utils";
 
 interface PictureProps {
@@ -35,7 +35,7 @@ function MascotPicture({ image, size, className, alt = "", priority = false }: P
   );
 }
 
-/** Bella's in-app avatar: the robot analyst in a soft brand-tinted circle. */
+/** Bella's in-app avatar: her face in a soft brand-tinted circle. */
 const AVATAR_SIZES = { sm: ["size-7", 28], md: ["size-9", 36] } as const;
 
 export function BellaAvatar({ className, size = "md" }: { className?: string; size?: "sm" | "md" }) {
@@ -49,7 +49,7 @@ export function BellaAvatar({ className, size = "md" }: { className?: string; si
       )}
       aria-hidden="true"
     >
-      <MascotPicture image={bellaRobot} size={px} className="size-full scale-110" />
+      <MascotPicture image={bellaFace} size={px} className="size-full" />
     </span>
   );
 }
@@ -68,12 +68,12 @@ export function BellaHero({ className }: { className?: string }) {
   );
 }
 
-/** Empty-state illustration: the robot analyst holding a dashboard. */
-export function RobotIllustration({ className, size = 120 }: { className?: string; size?: number }) {
-  return <MascotPicture image={bellaRobot} size={size} className={className} />;
+/** Empty- and error-state illustration: Bella's face. */
+export function BellaIllustration({ className, size = 120 }: { className?: string; size?: number }) {
+  return <MascotPicture image={bellaFace} size={size} className={className} />;
 }
 
-/** Thinking indicator: the robot avatar breathing beside a shimmering status line. */
+/** Thinking indicator: Bella's avatar breathing beside a shimmering status line. */
 export function ThinkingIndicator({ label }: { label: string }) {
   const reduce = useReducedMotion();
   return (

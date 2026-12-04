@@ -245,6 +245,8 @@ export interface AdminWorkspace {
   datasets: number;
   monthly_token_budget: number | null;
   tokens_this_month: number;
+  /** The first owner's email: tells apart workspaces that share a name. */
+  owner_email?: string | null;
 }
 
 export interface AdminUser {

@@ -23,6 +23,7 @@ class AdminWorkspace(BaseModel):
     datasets: int
     monthly_token_budget: int | None
     tokens_this_month: int
+    owner_email: str | None = None
 
 
 class AdminWorkspaceList(BaseModel):

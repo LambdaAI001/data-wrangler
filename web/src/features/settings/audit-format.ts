@@ -72,11 +72,41 @@ export interface AuditFilter {
 
 export const NO_FILTER: AuditFilter = { actor: "", action: "", period: "all" };
 
-export function filterAudit(events: readonly AuditEvent[], filter: AuditFilter, now: number): AuditEvent[] {
-  return events.filter((e) => {
-    if (filter.actor && (e.actor_id ?? "system") !== filter.actor) return false;
-    if (filter.action && e.action !== filter.action) return false;
-    if (filter.period !== "all" && now - new Date(e.created_at).getTime() > PERIOD_MS[filter.period]) return false;
-    return true;
-  });
+/** Actions the server records, so the filter offers them before any has been loaded. */
+export const AUDIT_ACTIONS = [
+  "connection.created",
+  "connection.deleted",
+  "connection.updated",
+  "conversation.created",
+  "conversation.deleted",
+  "conversation.exported",
+  "conversation.updated",
+  "dataset.column_notes_updated",
+  "dataset.deleted",
+  "dataset.imported",
+  "dataset.processed",
+  "dataset.refreshed",
+  "dataset.uploaded",
+  "glossary.term_created",
+  "glossary.term_deleted",
+  "glossary.term_updated",
+  "member.added",
+  "member.removed",
+  "member.role_changed",
+  "message.created",
+  "message.feedback",
+  "privacy.masked",
+  "privacy.revealed",
+  "workspace.created",
+  "workspace.updated",
+] as const;
+
+/** Query string for one page of the audit log: the server applies the filters. */
+export function auditQuery(filter: AuditFilter, limit: number, before: string | undefined, now: number): string {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (before) params.set("before", before);
+  if (filter.actor) params.set("actor", filter.actor);
+  if (filter.action) params.set("action", filter.action);
+  if (filter.period !== "all") params.set("since", new Date(now - PERIOD_MS[filter.period]).toISOString());
+  return params.toString();
 }

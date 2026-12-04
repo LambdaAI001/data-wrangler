@@ -52,6 +52,7 @@ async def test_admin_sees_workspaces_users_and_usage(live: LiveApp) -> None:
     live_workspace = next(w for w in workspaces["items"] if w["id"] == str(live.workspace_id))
     assert live_workspace["members"] == 2
     assert live_workspace["tokens_this_month"] == 42
+    assert live_workspace["owner_email"] == live.owner.email
     assert [u["email"] for u in searched["items"]] == ["mia@example.com"]
     assert [(row["key"], row["answers"]) for row in usage] == [(str(live.workspace_id), 1)]
     assert budget.status_code == 200
@@ -136,3 +137,13 @@ async def test_conversation_cannot_be_deleted_mid_answer(live: LiveApp) -> None:
 
     assert pending.status_code == 409
     assert stale.status_code == 204
+
+
+async def test_admin_workspace_search_matches_the_owner_email(live: LiveApp) -> None:
+    async with live.client(None, roles=ADMIN) as admin:
+        found = (
+            await admin.get("/api/v1/admin/workspaces", params={"search": live.owner.email.upper()})
+        ).json()
+        missing = (await admin.get("/api/v1/admin/workspaces", params={"search": "nobody@"})).json()
+    assert [w["id"] for w in found["items"]] == [str(live.workspace_id)]
+    assert missing["items"] == []

@@ -45,7 +45,7 @@ interface EmptyStateProps {
   className?: string;
 }
 
-/** Friendly empty list with the robot mascot. */
+/** Friendly empty list with Bella's face. */
 export function EmptyState({ title, description, action, className }: EmptyStateProps) {
   return (
     <div

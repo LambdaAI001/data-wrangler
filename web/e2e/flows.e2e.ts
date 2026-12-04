@@ -17,6 +17,7 @@ import {
   salesCsv,
   SCREENSHOT_DIR,
   signIn,
+  snap,
   test,
 } from "./fixtures";
 
@@ -108,6 +109,39 @@ test("dataset detail shows the profile and the data grid", async ({ page }) => {
   await expect(page.getByText("sales_kes").first()).toBeVisible();
   const grid = page.locator("[data-testid=data-grid-canvas]");
   await expect(grid).toBeVisible({ timeout: 20_000 });
+});
+
+test("glossary terms and column descriptions can be added, edited and removed", async ({ page }) => {
+  const term = `E2E margin ${Date.now()}`;
+  await signIn(page, "alice", "/glossary");
+  await expect(page.getByRole("heading", { level: 1, name: "Glossary" })).toBeVisible();
+  await page.getByRole("button", { name: "Add term" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Term").fill(term);
+  await dialog.getByLabel("Definition").fill("Sales minus cost of goods, divided by sales (sales_kes).");
+  await dialog.getByLabel("Other names (optional)").fill("GM, gross margin");
+  await dialog.getByRole("button", { name: "Add term" }).click();
+  await expect(page.getByRole("heading", { name: term })).toBeVisible();
+  await snap(page, "glossary");
+  await page.getByRole("button", { name: `Edit ${term}` }).click();
+  await page.getByRole("dialog").getByLabel("Definition").fill("Gross profit / sales_kes.");
+  await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Gross profit / sales_kes.")).toBeVisible();
+  await page.getByRole("button", { name: `Delete ${term}` }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete term" }).click();
+  await expect(page.getByRole("heading", { name: term })).toHaveCount(0);
+
+  await page.goto("/datasets");
+  await page.getByRole("link").filter({ hasText: DATASET_FILE }).first().click();
+  await page.getByRole("button", { name: "Add a description of sales_kes" }).click();
+  await page.getByLabel("Description of sales_kes").fill("Monthly sales in Kenyan shillings");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Monthly sales in Kenyan shillings")).toBeVisible();
+  await snap(page, "column-description");
+  await page.getByRole("button", { name: "Edit the description of sales_kes" }).click();
+  await page.getByLabel("Description of sales_kes").fill("");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add a description of sales_kes" })).toBeVisible();
 });
 
 test("connections page lists connections or the empty state", async ({ page }) => {

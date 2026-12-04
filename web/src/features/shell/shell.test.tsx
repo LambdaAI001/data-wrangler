@@ -14,10 +14,10 @@ describe("navigation", () => {
   it("shows admin pages only to the right roles", () => {
     const labels = (role: Parameters<typeof navItems>[0], admin: boolean) =>
       navItems(role, admin).map((i) => i.label);
-    expect(labels("member", false)).toEqual(["Chat", "Datasets", "Connections"]);
-    expect(labels("admin", false)).toEqual(["Chat", "Datasets", "Connections", "Workspace"]);
-    expect(labels("viewer", true)).toEqual(["Chat", "Datasets", "Connections", "Platform admin"]);
-    expect(labels(null, false)).toEqual(["Chat", "Datasets", "Connections"]);
+    expect(labels("member", false)).toEqual(["Chat", "Datasets", "Glossary", "Connections"]);
+    expect(labels("admin", false)).toEqual(["Chat", "Datasets", "Glossary", "Connections", "Workspace"]);
+    expect(labels("viewer", true)).toEqual(["Chat", "Datasets", "Glossary", "Connections", "Platform admin"]);
+    expect(labels(null, false)).toEqual(["Chat", "Datasets", "Glossary", "Connections"]);
   });
 
   it("keeps a section active on its detail pages only", () => {

@@ -4,7 +4,7 @@ import keyword
 import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -28,6 +28,8 @@ class AgentDataset:
     parquet_key: str
     large: bool = False
     """Too large to preload as a DataFrame; reachable through sql() only."""
+    column_notes: dict[str, str] = field(default_factory=dict)
+    """What columns mean, as the data's owners described them."""
 
 
 def assign_variables(
@@ -55,6 +57,7 @@ def assign_variables(
                 column_count=dataset.column_count,
                 profile=dataset.profile or {},
                 parquet_key=dataset.parquet_storage_key,
+                column_notes=dict(dataset.column_notes or {}),
                 large=(
                     eager_load_max_bytes is not None
                     and (dataset.parquet_size_bytes or 0) > eager_load_max_bytes

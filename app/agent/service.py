@@ -20,6 +20,7 @@ from haystack.dataclasses import ChatMessage, ChatRole
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
 from app.agent.deep import REVISE_PROMPT, DeepAnalysis, Plan, with_plan
 from app.agent.events import EmitEvent, PlanEvent, PrivacyEvent, ReviewEvent
+from app.agent.glossary import GlossaryEntry, glossary_context, with_glossary
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
@@ -101,6 +102,7 @@ class AgentService:
         record_artifact: RecordArtifact,
         emit: EmitEvent,
         mode: Mode = "quick",
+        glossary: Sequence[GlossaryEntry] = (),
     ) -> AgentOutcome:
         """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
@@ -130,8 +132,11 @@ class AgentService:
             deep = mode == "deep"
             model = (self._deep_generator if deep else None) or self._generator
             generator = privacy.guard(model) if privacy else model
+            # The question as the model sees it: with the workspace's definitions.
+            context = glossary_context(glossary, question, self._settings.agent_glossary_max_chars)
+            defined = with_glossary(question, context)
             planner = DeepAnalysis(generator) if deep else None
-            plan = await planner.plan(question, views) if planner else Plan()
+            plan = await planner.plan(defined, views) if planner else Plan()
             if plan.steps:
                 await stream.emit(PlanEvent(steps=plan.steps))
             agent = Agent(
@@ -142,7 +147,7 @@ class AgentService:
                     self._settings.agent_deep_max_steps if deep else self._settings.agent_max_steps
                 ),
             )
-            asked = with_plan(question, plan.steps) if deep else question
+            asked = with_plan(defined, plan.steps) if deep else defined
             messages = [*self._history_messages(history), ChatMessage.from_user(asked)]
             result = await self._run(agent, messages, stream)
             usage = TokenUsage.of_agent_result(result)
@@ -161,7 +166,7 @@ class AgentService:
             analysis: dict[str, Any] | None = None
             if planner is not None:
                 result, analysis, extra = await self._review(
-                    planner, plan, question, toolbox, result, agent, stream
+                    planner, plan, defined, toolbox, result, agent, stream
                 )
                 usage = usage + plan.usage + extra
             if privacy is not None:

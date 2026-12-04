@@ -41,6 +41,8 @@ class Dataset(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     row_count: Mapped[int | None] = mapped_column(BigInteger)
     column_count: Mapped[int | None] = mapped_column(Integer)
     profile: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    column_notes: Mapped[dict[str, str] | None] = mapped_column(JSONB)
+    """What columns mean, written by people (``{column: description}``); shown to Bella."""
     status: Mapped[DatasetStatus] = mapped_column(
         string_enum(DatasetStatus, "dataset_status"),
         nullable=False,

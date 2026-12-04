@@ -25,6 +25,7 @@ from app.services.audit import AuditLog
 from app.services.connections import ConnectionService
 from app.services.conversations import ConversationService
 from app.services.datasets import DatasetService
+from app.services.glossary import GlossaryService
 from app.services.health import HealthCheck, HealthChecker, check_database, check_redis
 from app.services.identity import IdentityService
 from app.services.workspaces import WorkspaceContext, WorkspaceService
@@ -225,3 +226,10 @@ def get_connection_service(session: DbSession, settings: SettingsDep) -> Connect
 
 
 ConnectionServiceDep = Annotated[ConnectionService, Depends(get_connection_service)]
+
+
+def get_glossary_service(session: DbSession, settings: SettingsDep) -> GlossaryService:
+    return GlossaryService(session, settings)
+
+
+GlossaryServiceDep = Annotated[GlossaryService, Depends(get_glossary_service)]

@@ -17,6 +17,7 @@ const DatasetDetailPage = lazy(() =>
 const ConnectionsPage = lazy(() =>
   import("./pages/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage })),
 );
+const GlossaryPage = lazy(() => import("./pages/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const SettingsPage = lazy(() => import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const AdminPage = lazy(() => import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })));
 
@@ -55,6 +56,7 @@ export const router = createBrowserRouter([
           { path: "datasets", element: <DatasetsPage /> },
           { path: "datasets/:datasetId", element: <DatasetDetailPage /> },
           { path: "connections", element: <ConnectionsPage /> },
+          { path: "glossary", element: <GlossaryPage /> },
           { path: "settings", element: <SettingsPage /> },
           { path: "admin", element: <AdminPage /> },
           { path: "*", element: <Navigate to="/chat" replace /> },

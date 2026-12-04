@@ -256,9 +256,11 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           restore={turn.restore}
           autoFocus
         />
-        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[0.7rem] text-muted-foreground">
+        <div className="mt-1.5 flex flex-col items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[0.7rem] text-muted-foreground sm:flex-row">
           <PrivacyNote />
-          <span aria-hidden="true">·</span>
+          <span aria-hidden="true" className="hidden sm:inline">
+            ·
+          </span>
           <span>Check important figures before you rely on them.</span>
         </div>
       </div>

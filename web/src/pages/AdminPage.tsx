@@ -131,7 +131,12 @@ function WorkspacesTable({ search }: { search: string }) {
                   <TableRow key={w.id}>
                     <TableCell className="pl-4">
                       <p className="font-medium">{w.name}</p>
-                      <p className="text-xs text-muted-foreground">Created {new Date(w.created_at).toLocaleDateString()}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Created {new Date(w.created_at).toLocaleDateString()} ·{" "}
+                        <span title={w.id}>
+                          ID <code className="font-mono">{w.id.slice(0, 8)}</code>
+                        </span>
+                      </p>
                     </TableCell>
                     <TableCell className="text-right">{w.members.toLocaleString()}</TableCell>
                     <TableCell className="text-right">{w.datasets.toLocaleString()}</TableCell>

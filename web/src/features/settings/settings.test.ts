@@ -1,7 +1,8 @@
 import type { AuditEvent } from "../../api/types";
 import { AUDIT_PAGE_SIZE, humanizeAction, nextAuditCursor } from "./Audit";
 import { parseBudget } from "./BudgetDialog";
-import { budgetState, formatCost } from "./Usage";
+import { budgetState, costHint, formatCost } from "./Usage";
+import { detailLabel, detailValue, filterAudit, resourceHref } from "./audit-format";
 
 describe("parseBudget", () => {
   it("treats blank as no budget", () => {
@@ -74,5 +75,57 @@ describe("audit paging", () => {
   it("humanizes action names", () => {
     expect(humanizeAction("dataset.deleted")).toBe("Dataset deleted");
     expect(humanizeAction("member_role.changed")).toBe("Member role changed");
+  });
+});
+
+describe("readable audit events", () => {
+  const id = "3f2a1b9c-0000-4000-8000-000000000000";
+  const ev = (over: Partial<AuditEvent>): AuditEvent => ({
+    id: "e",
+    actor_id: "u1",
+    action: "dataset.deleted",
+    resource_type: "dataset",
+    resource_id: id,
+    details: {},
+    created_at: "2026-12-04T10:00:00Z",
+    ...over,
+  });
+
+  it("labels keys and values in words, not JSON or full ids", () => {
+    expect(detailLabel("dataset_ids")).toBe("Datasets");
+    expect(detailLabel("max_chars")).toBe("Max chars");
+    expect(detailValue([id, id])).toBe("2 items");
+    expect(detailValue(id)).toBe("3f2a1b9c");
+    expect(detailValue(true)).toBe("Yes");
+    expect(detailValue(12000)).toBe("12,000");
+    expect(detailValue({ renamed: true })).toBe("Renamed: Yes");
+    expect(detailValue({})).toBe("None");
+  });
+
+  it("links to resources that still have a page", () => {
+    expect(resourceHref(ev({}))).toBe(`/datasets/${id}`);
+    expect(resourceHref(ev({ resource_type: "conversation", action: "conversation.created" }))).toBe(`/chat/${id}`);
+    expect(resourceHref(ev({ resource_type: "conversation", action: "conversation.deleted" }))).toBeNull();
+  });
+
+  it("filters by person, action and period", () => {
+    const now = new Date("2026-12-04T12:00:00Z").getTime();
+    const events = [
+      ev({ id: "a" }),
+      ev({ id: "b", actor_id: null, action: "dataset.processed" }),
+      ev({ id: "c", created_at: "2026-11-01T00:00:00Z" }),
+    ];
+    const ids = (f: Parameters<typeof filterAudit>[1]) => filterAudit(events, f, now).map((e) => e.id);
+    expect(ids({ actor: "system", action: "", period: "all" })).toEqual(["b"]);
+    expect(ids({ actor: "", action: "dataset.deleted", period: "all" })).toEqual(["a", "c"]);
+    expect(ids({ actor: "", action: "", period: "week" })).toEqual(["a", "b"]);
+  });
+});
+
+describe("costHint", () => {
+  it("says why a cost is missing or partial", () => {
+    expect(costHint("1.00", 0)).toBe("At list prices");
+    expect(costHint(null, 34)).toMatch(/^No price is set.*BELLA_LLM_PRICES/);
+    expect(costHint("0.50", 1)).toMatch(/^Leaves out 1 answer whose model/);
   });
 });

@@ -147,7 +147,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
           {artifacts.length > 0 && (
             <div className={cn("grid gap-3", artifacts.length > 1 && "sm:grid-cols-2")}>
               {artifacts.map((a) => (
-                <ArtifactViewer key={a.id} artifactId={a.id} onOpen={() => open("chart", { artifactId: a.id })} />
+                <ArtifactViewer key={a.id} artifactId={a.id} />
               ))}
             </div>
           )}

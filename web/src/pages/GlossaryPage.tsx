@@ -89,7 +89,7 @@ export function GlossaryPage() {
   );
 
   return (
-    <Page className="max-w-4xl">
+    <Page>
       <PageHeader
         title="Glossary"
         description="How your organisation defines its terms. When a question uses one, Bella applies your definition and says so in its answer."

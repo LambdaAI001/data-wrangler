@@ -52,11 +52,14 @@ export function ColumnCard({ column: c, rowCount, note = "", onSaveNote }: Colum
           <dd className="font-medium tabular-nums">{c.unique_count.toLocaleString()}</dd>
         </div>
       </dl>
-      <Progress
-        value={Math.min(100, missingShare * 100)}
-        aria-label={`${c.name}: ${formatShare(missingShare)} missing`}
-        className="*:data-[slot=progress-indicator]:bg-chart-3"
-      />
+      {/* An empty bar reads as a loader that never started; "Missing 0" says it already. */}
+      {c.null_count > 0 && (
+        <Progress
+          value={Math.min(100, missingShare * 100)}
+          aria-label={`${c.name}: ${formatShare(missingShare)} missing`}
+          className="*:data-[slot=progress-indicator]:bg-chart-3"
+        />
+      )}
       {c.non_numeric_values && c.non_numeric_values.length > 0 && (
         <p className="rounded-md bg-chart-3/10 px-2.5 py-2 text-xs text-foreground">
           Mostly numbers stored as text. Non-numeric codes:{" "}

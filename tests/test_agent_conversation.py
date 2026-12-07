@@ -2,8 +2,8 @@
 
 import pytest
 
+from app.agent.history import HistoryMessage
 from app.agent.prompts import VERIFY_PROMPT
-from app.agent.service import HistoryMessage
 from app.core.config import Settings
 from app.executor import ExecutionResult
 from tests.fakes import answer, tool_call

@@ -19,14 +19,16 @@ from haystack.dataclasses import ChatMessage, ChatRole
 
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
 from app.agent.deep import REVISE_PROMPT, DeepAnalysis, Plan, with_plan
-from app.agent.earlier_work import EarlierAnswer, earlier_work_context, with_earlier_work
+from app.agent.earlier_work import earlier_work_context, with_earlier_work
 from app.agent.events import EmitEvent, PlanEvent, PrivacyEvent, ReviewEvent
 from app.agent.figures import unverified_figures
 from app.agent.glossary import GlossaryEntry, glossary_context, with_glossary
+from app.agent.history import HistoryMessage, earlier_answers, history_messages
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
 from app.agent.tools import AgentToolbox, RecordArtifact
 from app.agent.usage import TokenUsage
+from app.agent.wrap_up import write_up_partial
 from app.core.config import Settings
 from app.core.errors import ServiceUnavailableError
 from app.db.models import Dataset
@@ -45,14 +47,6 @@ Mode = Literal["quick", "deep"]
 
 class AgentUnavailableError(ServiceUnavailableError):
     code = "llm_unavailable"
-
-
-@dataclass(frozen=True, slots=True)
-class HistoryMessage:
-    role: Literal["user", "assistant"]
-    content: str
-    tool_calls: Sequence[dict[str, Any]] = ()
-    """For an answer: the tool calls behind it (code and output), as stored."""
 
 
 @dataclass(slots=True)
@@ -110,10 +104,11 @@ class AgentService:
     ) -> AgentOutcome:
         """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
-        Safety net: if the model answers without running any code and the answer states a
-        figure that was not already in front of it (question, conversation, notes on earlier
-        work), it is asked once to verify the answer with run_python. Replies that need no
-        data ("thanks", rewording an earlier answer) are accepted as they are.
+        Safety net: if the model answers without any successful code run (none ran, or all
+        failed) and the answer states a figure that was not already in front of it (question,
+        conversation, notes on earlier work), it is asked once to verify the answer with
+        run_python. Replies that need no data ("thanks", rewording an earlier answer) are
+        accepted as they are.
 
         Deep mode plans first, gets more steps, and has the draft reviewed (and revised once
         when the review finds issues) before answering; see app.agent.deep.
@@ -141,12 +136,12 @@ class AgentService:
             # The question as the model sees it: with the workspace's definitions.
             context = glossary_context(glossary, question, self._settings.agent_glossary_max_chars)
             work = earlier_work_context(
-                _earlier_answers(history),
+                earlier_answers(history),
                 self._settings.agent_earlier_work_answers,
                 self._settings.agent_earlier_work_max_chars,
             )
             defined = with_earlier_work(with_glossary(question, context), work)
-            recent = self._history_messages(history)
+            recent = history_messages(history, self._settings.agent_history_messages)
             planner = DeepAnalysis(generator) if deep else None
             plan = await planner.plan(defined, views) if planner else Plan()
             if plan.steps:
@@ -169,7 +164,7 @@ class AgentService:
                 unverified_figures(
                     (result["last_message"].text or ""), [asked, *(m.text or "" for m in recent)]
                 )
-                if toolbox.code_runs == 0 and result.get("exit_reason") != _MAX_STEPS
+                if toolbox.successful_code_runs == 0 and result.get("exit_reason") != _MAX_STEPS
                 else []
             )
             if unchecked:
@@ -188,11 +183,19 @@ class AgentService:
                     planner, plan, defined, toolbox, result, agent, stream
                 )
                 usage = usage + plan.usage + extra
+            partial = None
+            if result.get("exit_reason") == _MAX_STEPS:
+                partial = await write_up_partial(
+                    generator, defined, toolbox.trace, stream, self._generation_kwargs()
+                )
+                usage = usage + (partial[1] if partial else TokenUsage())
             if privacy is not None:
                 await privacy.annotate(toolbox.trace, question)
 
         last: ChatMessage = result["last_message"]
-        if result.get("exit_reason") == _MAX_STEPS:
+        if partial is not None:
+            answer = partial[0]  # what the analysis established before the step limit
+        elif result.get("exit_reason") == _MAX_STEPS:
             answer = MAX_STEPS_ANSWER
             await stream.reset()
         else:
@@ -278,10 +281,7 @@ class AgentService:
             result = await agent.run_async(
                 messages=messages,
                 streaming_callback=stream.on_chunk,
-                generation_kwargs={
-                    "temperature": self._settings.llm_temperature,
-                    "max_tokens": self._settings.llm_max_tokens,
-                },
+                generation_kwargs=self._generation_kwargs(),
             )
         except Exception as exc:
             if (privacy_failure := privacy_error_in(exc)) is not None:
@@ -296,28 +296,11 @@ class AgentService:
         await stream.flush()
         return result
 
-    def _history_messages(self, history: Sequence[HistoryMessage]) -> list[ChatMessage]:
-        window = self._settings.agent_history_messages
-        recent = list(history)[-window:] if window else []
-        return [
-            ChatMessage.from_user(m.content)
-            if m.role == "user"
-            else ChatMessage.from_assistant(m.content)
-            for m in recent
-            if m.content
-        ]
-
-
-def _earlier_answers(history: Sequence[HistoryMessage]) -> list[EarlierAnswer]:
-    """Each earlier answer with the question it followed, oldest first."""
-    answers: list[EarlierAnswer] = []
-    question = ""
-    for message in history:
-        if message.role == "user":
-            question = message.content
-        elif message.tool_calls:
-            answers.append(EarlierAnswer(question, message.tool_calls))
-    return answers
+    def _generation_kwargs(self) -> dict[str, Any]:
+        return {
+            "temperature": self._settings.llm_temperature,
+            "max_tokens": self._settings.llm_max_tokens,
+        }
 
 
 @asynccontextmanager

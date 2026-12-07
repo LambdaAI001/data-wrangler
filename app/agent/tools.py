@@ -55,10 +55,6 @@ class AgentToolbox:
         self.artifact_ids: list[uuid.UUID] = []
         self.successful_code_runs = 0
 
-    @property
-    def code_runs(self) -> int:
-        return sum(1 for entry in self.trace if entry["tool"] == "run_python")
-
     def tools(self) -> list[Tool]:
         return [
             Tool(

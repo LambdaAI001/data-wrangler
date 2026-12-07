@@ -4,7 +4,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.service import HistoryMessage
+from app.agent.history import HistoryMessage
 from app.core.config import Settings
 from app.db.models import DatasetStatus, Message, MessageRole
 from app.repositories.conversations import ConversationRepository

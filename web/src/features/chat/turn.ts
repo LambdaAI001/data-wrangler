@@ -87,6 +87,9 @@ export function newLiveTurn(question: string, startedAt: number): LiveTurn {
   };
 }
 
+/** The saved error of a turn the user stopped (the server's wording, app/services/turns.py). */
+export const STOPPED_MESSAGE = "You stopped this answer.";
+
 /** Longest narration note kept from a discarded draft. */
 export const NOTE_MAX_CHARS = 400;
 
@@ -150,6 +153,13 @@ export function applyEvent(turn: LiveTurn, { event, data }: StreamEvent): LiveTu
       if (!text) return turn.draft ? { ...turn, draft: "" } : turn;
       const note: Note = { kind: "note", id: `note-${turn.timeline.length}`, text };
       return { ...turn, draft: "", timeline: [...turn.timeline, note] };
+    }
+    case "note": {
+      // Narration the server held back (never part of the draft): straight to the steps.
+      const text = toNoteText(str(data.text));
+      if (!text) return turn;
+      const note: Note = { kind: "note", id: `note-${turn.timeline.length}`, text };
+      return { ...turn, timeline: [...turn.timeline, note] };
     }
     case "answer": {
       const artifactIds = Array.isArray(data.artifact_ids) ? data.artifact_ids.map(String) : [];

@@ -19,6 +19,7 @@ from app.agent.events import (
     AnswerDeltaEvent,
     AnswerResetEvent,
     ArtifactEvent,
+    NoteEvent,
     PlanEvent,
     PrivacyEvent,
     ReviewEvent,
@@ -41,6 +42,7 @@ from app.services.audit import AuditLog
 from app.services.conversations import Turn
 from app.services.follow_up_step import FollowUpStep
 from app.services.turn_loader import TurnLoader
+from app.services.turn_stop import StopCheck, answer_unless_stopped
 from app.services.usage import estimate_cost
 
 logger = structlog.get_logger(__name__)
@@ -50,6 +52,8 @@ SendEvent = Callable[[str, dict[str, Any]], Awaitable[None]]
 _TIMEOUT = ("agent_timeout", "The answer took too long and was stopped.")
 _INTERRUPTED = ("interrupted", "The server stopped before the answer was finished.")
 _UNEXPECTED = ("internal_error", "An unexpected error occurred.")
+_STOPPED = ("stopped", "You stopped this answer.")
+_STOP_POLL_S = 1.0
 
 
 class TurnRunner:
@@ -61,6 +65,8 @@ class TurnRunner:
         events: TurnEvents,
         settings: Settings,
         follow_ups: FollowUpSuggester | None = None,
+        *,
+        stop_poll_s: float = _STOP_POLL_S,
     ) -> None:
         self._session_factory = session_factory
         self._follow_ups = (
@@ -72,6 +78,7 @@ class TurnRunner:
         self._artifacts = artifacts
         self._events = events
         self._settings = settings
+        self._stop_poll_s = stop_poll_s
 
     async def handle(self, job: Job) -> None:
         """Job handler: answer the turn named by the job, publishing its events."""
@@ -85,8 +92,11 @@ class TurnRunner:
         async def publish(event: str, data: dict[str, Any]) -> None:
             await self._events.publish(str(message_id), event, data)
 
+        async def stop_requested() -> bool:
+            return await self._events.stop_requested(str(message_id))
+
         mode: Mode = "deep" if job.payload.get("mode") == "deep" else "quick"
-        await self.run(turn, publish, job.payload.get("request_id"), mode)
+        await self.run(turn, publish, job.payload.get("request_id"), mode, stop_requested)
 
     async def abandoned(self, job: Job) -> None:
         """The worker died mid-answer: save the turn as interrupted and tell the client."""
@@ -104,9 +114,18 @@ class TurnRunner:
         await self._events.publish(str(message_id), "done", {})
 
     async def run(
-        self, turn: Turn, send: SendEvent, request_id: str | None, mode: Mode = "quick"
+        self,
+        turn: Turn,
+        send: SendEvent,
+        request_id: str | None,
+        mode: Mode = "quick",
+        stop_requested: StopCheck | None = None,
     ) -> None:
-        """Answer the turn, streaming events through ``send``. Never raises."""
+        """Answer the turn, streaming events through ``send``. Never raises.
+
+        ``stop_requested`` is checked while the agent works; when it turns true the agent
+        is cancelled and the turn is saved as stopped.
+        """
         structlog.contextvars.bind_contextvars(
             request_id=request_id, conversation_id=str(turn.conversation_id)
         )
@@ -133,8 +152,9 @@ class TurnRunner:
                 if mode == "deep"
                 else self._settings.agent_run_timeout_s
             )
-            with anyio.fail_after(limit):
-                outcome = await self._agent.answer(
+
+            async def answer() -> AgentOutcome:
+                return await self._agent.answer(
                     turn.question,
                     history=turn.history,
                     datasets=turn.datasets,
@@ -143,6 +163,13 @@ class TurnRunner:
                     mode=mode,
                     glossary=turn.glossary,
                 )
+
+            with anyio.fail_after(limit):
+                if stop_requested is None:
+                    outcome = await answer()
+                else:
+                    outcome = await answer_unless_stopped(answer, stop_requested, self._stop_poll_s)
+                    error = None if outcome is not None else _STOPPED
         except AppError as exc:
             error = (exc.code, exc.message)
         except TimeoutError:
@@ -292,6 +319,8 @@ class TurnRunner:
                 return "answer_delta", {"text": event.text}
             case AnswerResetEvent():
                 return "answer_reset", {}
+            case NoteEvent():
+                return "note", {"text": event.text}
             case PlanEvent():
                 return "plan", {"steps": event.steps}
             case ReviewEvent():

@@ -48,8 +48,11 @@ Saves the message, queues the answer, and streams the agent's work as Server-Sen
 - `answer_reset` `{}`: the draft streamed so far is not the final answer (the model went on
   to call tools, the answer was sent back for verification with code, or the fallback
   model took over). Clear the draft; the discarded text may be shown as narration.
+- `note` `{text}`: narration (what the model said it would do before a tool step) that was
+  never part of the draft. Show it with the analysis steps, not as answer text.
 - `answer` `{message_id, content, model, verified, artifact_ids, prompt_tokens,
-  completion_tokens, latency_ms, cost_usd}`, or `error` `{code, message, request_id}`.
+  completion_tokens, latency_ms, cost_usd}`, or `error` `{code, message, request_id}`
+  (`code` is `stopped` when the user stopped the turn).
   The answer's `content` is authoritative: replace the draft with it. On `error`, drop
   any draft.
 - `follow_ups` `{message_id, questions}`: up to three suggested next questions, sent
@@ -224,6 +227,29 @@ async def replay_turn_events(
     if not await events.exists(str(message_id)):
         raise NotFoundError("These events are no longer available.")
     return _stream(events, message_id, None, settings.sse_heartbeat_s, settings)
+
+
+@router.post(
+    "/{conversation_id}/messages/{message_id}/stop",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
+)
+async def stop_turn(
+    conversation_id: uuid.UUID,
+    message_id: uuid.UUID,
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+    events: TurnEventsDep,
+) -> Response:
+    """Stop answering a turn (``message_id`` is the question's id).
+
+    The worker cancels the agent within about a second, mid model call included. The
+    turn's stream then ends with an `error` event whose code is `stopped`, and the turn is
+    saved as stopped. Stopping a turn that has already finished changes nothing.
+    """
+    await service.turn_events_visible(workspace, conversation_id, message_id)
+    await events.request_stop(str(message_id))
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.get(

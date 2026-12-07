@@ -63,9 +63,9 @@ async def test_agent_holds_back_short_narration_then_streams_the_answer(
 
     outcome, events = await _ask(settings, generator, ExecutionResult(stdout="949278"))
 
-    # The narration was never shown, so nothing had to be erased.
-    assert kinds(events)[:2] == ["tool_call", "tool_result"]
-    assert set(kinds(events)[2:]) == {"delta"}
+    # The narration was never shown as answer text (nothing to erase): it became a note.
+    assert kinds(events)[:3] == ["note", "tool_call", "tool_result"]
+    assert set(kinds(events)[3:]) == {"delta"}
     assert drafts(events) == [final]
     assert outcome.answer == final.strip()  # the final answer is unchanged
     assert not any("SECRET_CODE" in d for d in deltas(events))

@@ -61,6 +61,8 @@ class AgentOutcome:
     verified: bool = False
     """True when at least one run_python call succeeded during this turn."""
     reprompted: bool = False
+    partial: bool = False
+    """The step limit was reached; the answer writes up what was established so far."""
     figures_outside_code: int = 0
     """How many figures in an answer that ran code appear in none of its code or output."""
     privacy: PrivacySession | None = None
@@ -222,6 +224,7 @@ class AgentService:
             artifact_ids=toolbox.artifact_ids,
             verified=toolbox.successful_code_runs > 0,
             reprompted=reprompted,
+            partial=partial is not None,
             figures_outside_code=len(outside),
             privacy=privacy,
             analysis=analysis,

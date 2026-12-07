@@ -5,6 +5,7 @@ from haystack.dataclasses import StreamingChunk
 
 from app.agent.events import (
     AgentEvent,
+    NoteEvent,
     ToolCallEvent,
 )
 from app.agent.streaming import AnswerStream
@@ -143,7 +144,7 @@ async def test_a_failing_emitter_stops_streaming_without_raising() -> None:
     assert calls == 1
 
 
-async def test_short_narration_before_a_tool_call_is_never_shown() -> None:
+async def test_short_narration_before_a_tool_call_becomes_a_note() -> None:
     clock, sent = Clock(), Recorder()
     stream = AnswerStream(sent, clock=clock, hold_chars=40)
 
@@ -154,7 +155,9 @@ async def test_short_narration_before_a_tool_call_is_never_shown() -> None:
     await stream.on_chunk(text("Short answer."))
     await stream.flush()  # the end of the run sends what is held
 
-    assert kinds(sent.events) == ["tool_call", "delta"]
+    # Never shown as answer text (nothing to erase); sent as a note for the steps instead.
+    assert kinds(sent.events) == ["note", "tool_call", "delta"]
+    assert sent.events[0] == NoteEvent("Let me check the data.")
     assert drafts(sent.events) == ["Short answer."]
 
 
@@ -167,6 +170,16 @@ async def test_held_text_goes_out_once_the_draft_is_long_enough() -> None:
     await stream.on_chunk(text("fastest, by 96.77%"))
 
     assert deltas(sent.events) == ["South grew fastest, by 96.77%"]
+
+
+async def test_a_reset_for_verification_is_not_a_note() -> None:
+    clock, sent = Clock(), Recorder()
+    stream = AnswerStream(sent, clock=clock, hold_chars=40)
+
+    await stream.on_chunk(text("About 900 billion."))
+    await stream.reset()  # sent back to verify: an answer being redone, not narration
+
+    assert sent.events == []
 
 
 async def test_long_narration_already_shown_is_still_reset() -> None:

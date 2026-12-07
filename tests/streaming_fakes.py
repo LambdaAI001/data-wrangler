@@ -14,6 +14,7 @@ from app.agent.events import (
     AgentEvent,
     AnswerDeltaEvent,
     AnswerResetEvent,
+    NoteEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
@@ -148,6 +149,7 @@ def kinds(events: list[AgentEvent]) -> list[str]:
     names = {
         AnswerDeltaEvent: "delta",
         AnswerResetEvent: "reset",
+        NoteEvent: "note",
         ToolCallEvent: "tool_call",
         ToolResultEvent: "tool_result",
     }

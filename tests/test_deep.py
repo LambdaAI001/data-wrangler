@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 from haystack.components.generators.chat.types import ChatGenerator
 
-from app.agent.deep import parse_plan, parse_review, with_plan
+from app.agent.deep import _trace, parse_plan, parse_review, with_plan
 from app.agent.events import AgentEvent, PlanEvent, ReviewEvent
 from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
@@ -43,6 +43,28 @@ def test_reviews_are_read_leniently() -> None:
     )
     assert parse_review('{"issues": ["x", "", "y"]}') == (False, ["x", "y"])
     assert parse_review("not json at all") == (True, [])  # the draft stands
+
+
+def _run(call_id: str, code: str, output: str) -> dict[str, object]:
+    return {"call_id": call_id, "tool": "run_python", "arguments": {"code": code}, "output": output}
+
+
+def test_reviewer_sees_the_full_output_with_its_end() -> None:
+    # The stored trace keeps only the start of an output; the result is printed last.
+    full = "row\n" * 2_000 + "coef = 2.58"
+    shown = _trace([_run("a", "fit()", full[:4_000])], {"a": full})
+    assert shown.rstrip().endswith("coef = 2.58")
+    assert "characters cut" in shown
+
+
+def test_reviewer_trace_keeps_the_newest_runs_within_its_budget() -> None:
+    runs = [_run(str(i), f"step_{i}()", "x" * 4_000) for i in range(20)]
+    shown = _trace(runs, {})
+    assert "step_19()" in shown
+    assert "step_0()" not in shown
+    assert shown.startswith("[")  # the note on runs not shown comes first
+    assert "earlier runs not shown" in shown
+    assert shown.index("step_18()") < shown.index("step_19()")  # oldest first
 
 
 def test_the_agent_receives_the_plan_with_the_question() -> None:

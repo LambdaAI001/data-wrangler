@@ -13,7 +13,7 @@ means the draft stands.
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,7 +28,12 @@ logger = structlog.get_logger(__name__)
 
 MAX_PLAN_STEPS = 7
 MAX_ISSUES = 5
-_TRACE_CHARS = 1_500
+# What the reviewer sees of the code that ran. Results are usually printed last, so a long
+# output keeps its start and its end. The newest runs are kept first within the total.
+_CODE_CHARS = 3_000
+_OUTPUT_HEAD_CHARS = 1_000
+_OUTPUT_TAIL_CHARS = 3_000
+_TRACE_TOTAL_CHARS = 40_000
 _COLUMNS = 40
 
 _PLANNER = """\
@@ -117,11 +122,18 @@ class DeepAnalysis:
         return Plan(parse_plan(_text(replies)), TokenUsage.of_replies(replies))
 
     async def review(
-        self, question: str, steps: Sequence[str], trace: Sequence[dict[str, Any]], answer: str
+        self,
+        question: str,
+        steps: Sequence[str],
+        trace: Sequence[dict[str, Any]],
+        answer: str,
+        outputs: Mapping[str, str] | None = None,
     ) -> Review:
+        """Review ``answer``; ``outputs`` are full outputs by call id (else the trace's)."""
         plan = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1)) or "(no plan)"
+        code_and_output = _trace(trace, outputs or {})
         prompt = (
-            f"Question:\n{question}\n\nPlan:\n{plan}\n\nCode and output:\n{_trace(trace)}\n\n"
+            f"Question:\n{question}\n\nPlan:\n{plan}\n\nCode and output:\n{code_and_output}\n\n"
             f"Draft answer:\n{answer}"
         )
         try:
@@ -155,12 +167,26 @@ def _describe(datasets: Sequence[AgentDataset]) -> str:
     return "\n".join(lines) or "(no datasets)"
 
 
-def _trace(trace: Sequence[dict[str, Any]]) -> str:
-    parts = []
-    for entry in trace:
-        if entry.get("tool") != "run_python":
-            continue
-        code = str(entry.get("arguments", {}).get("code", ""))[:_TRACE_CHARS]
-        output = str(entry.get("output", ""))[:_TRACE_CHARS]
-        parts.append(f"```python\n{code}\n```\nOutput:\n{output}")
-    return "\n\n".join(parts) or "(no code ran)"
+def _head_tail(text: str, head: int, tail: int) -> str:
+    if len(text) <= head + tail:
+        return text
+    cut = len(text) - head - tail
+    return f"{text[:head]}\n[… {cut} characters cut …]\n{text[-tail:]}"
+
+
+def _trace(trace: Sequence[dict[str, Any]], outputs: Mapping[str, str]) -> str:
+    """The code runs for the reviewer, newest kept first within the total, oldest shown first."""
+    parts: list[str] = []
+    used = 0
+    runs = [entry for entry in trace if entry.get("tool") == "run_python"]
+    for entry in reversed(runs):
+        code = str(entry.get("arguments", {}).get("code", ""))[:_CODE_CHARS]
+        output = outputs.get(str(entry.get("call_id")), str(entry.get("output", "")))
+        output = _head_tail(output, _OUTPUT_HEAD_CHARS, _OUTPUT_TAIL_CHARS)
+        part = f"```python\n{code}\n```\nOutput:\n{output}"
+        if parts and used + len(part) > _TRACE_TOTAL_CHARS:
+            parts.append(f"[{len(runs) - len(parts)} earlier runs not shown]")
+            break
+        parts.append(part)
+        used += len(part)
+    return "\n\n".join(reversed(parts)) or "(no code ran)"

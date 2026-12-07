@@ -238,7 +238,7 @@ class AgentService:
         if result.get("exit_reason") == _MAX_STEPS:
             return result, {"mode": "deep", "plan": plan.steps, "review": None}, TokenUsage()
         draft = (result["last_message"].text or "").strip()
-        review = await planner.review(question, plan.steps, toolbox.trace, draft)
+        review = await planner.review(question, plan.steps, toolbox.trace, draft, toolbox.outputs)
         usage = review.usage
         revised = bool(review.issues)
         # Before the revision streams, so the user sees why the draft is being replaced.

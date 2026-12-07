@@ -15,7 +15,6 @@ import {
 import {
   SidebarGroup,
   SidebarGroupLabel,
-  SidebarInput,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuButton,
@@ -28,9 +27,6 @@ import { useUpdateConversation } from "./conversation-actions";
 import { conversationTitle, groupConversations } from "./conversation-groups";
 import { DeleteConversationDialog } from "./DeleteConversationDialog";
 import { RenameConversationDialog } from "./RenameConversationDialog";
-
-/** Show the filter box once the history is long enough to need it. */
-const FILTER_FROM = 6;
 
 export function useConversations() {
   const { workspace } = useWorkspace();
@@ -47,19 +43,18 @@ interface RecentConversationsProps {
 
 /**
  * The conversation history inside the app sidebar, grouped Today / Yesterday / …
- * Hidden when the sidebar is collapsed to icons; the command palette (Ctrl K) searches it.
+ * Hidden when the sidebar is collapsed to icons; Search (Ctrl K) finds older chats.
  */
 export function RecentConversations({ onNavigate }: RecentConversationsProps) {
   const conversations = useConversations();
   const activeId = useMatch("/chat/:conversationId")?.params.conversationId;
   const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
   const [renaming, setRenaming] = useState<ConversationSummary | null>(null);
-  const [filter, setFilter] = useState("");
   const update = useUpdateConversation();
   const count = conversations.data?.items.length ?? 0;
   const groups = useMemo(
-    () => groupConversations(conversations.data?.items ?? [], new Date(), filter),
-    [conversations.data, filter],
+    () => groupConversations(conversations.data?.items ?? [], new Date()),
+    [conversations.data],
   );
 
   return (
@@ -90,21 +85,6 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
           </p>
         </SidebarGroup>
       )}
-      {count >= FILTER_FROM && (
-        <div className="px-2 pt-2">
-          <SidebarInput
-            type="search"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter chats"
-            aria-label="Filter conversations"
-            className="h-7 text-xs"
-          />
-        </div>
-      )}
-      {conversations.isSuccess && count > 0 && groups.length === 0 && (
-        <p className="px-4 py-2 text-xs text-muted-foreground">No chats match “{filter.trim()}”.</p>
-      )}
       {conversations.isSuccess && count === 0 && (
         <SidebarGroup>
           <SidebarGroupLabel>Recent</SidebarGroupLabel>
@@ -112,15 +92,21 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
         </SidebarGroup>
       )}
       {groups.map((group) => (
-        <SidebarGroup key={group.label} className="py-1" aria-label={group.label}>
-          <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+        <SidebarGroup key={group.label} className="py-1.5" aria-label={group.label}>
+          <SidebarGroupLabel className="px-3 text-xs font-medium text-muted-foreground">
+            {group.label}
+          </SidebarGroupLabel>
           <SidebarMenu>
             {group.items.map((c) => {
               const title = conversationTitle(c);
               const active = c.id === activeId;
               return (
                 <SidebarMenuItem key={c.id}>
-                  <SidebarMenuButton asChild isActive={active} size="sm" className="h-8 text-[0.8125rem]">
+                  <SidebarMenuButton
+                    asChild
+                    isActive={active}
+                    className="h-9 rounded-full px-3 text-sm font-normal text-sidebar-foreground/90 data-active:font-medium md:group-has-data-[sidebar=menu-action]/menu-item:pr-3 md:group-hover/menu-item:pr-9! md:group-focus-within/menu-item:pr-9! md:data-active:pr-9!"
+                  >
                     <NavLink
                       to={`/chat/${c.id}`}
                       onClick={onNavigate}
@@ -132,7 +118,11 @@ export function RecentConversations({ onNavigate }: RecentConversationsProps) {
                   </SidebarMenuButton>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <SidebarMenuAction showOnHover aria-label={`Options for ${title}`}>
+                      <SidebarMenuAction
+                        showOnHover
+                        className="top-1/2! right-2 -translate-y-1/2 rounded-full"
+                        aria-label={`Options for ${title}`}
+                      >
                         <MoreHorizontalIcon />
                       </SidebarMenuAction>
                     </DropdownMenuTrigger>

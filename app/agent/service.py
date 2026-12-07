@@ -21,7 +21,7 @@ from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assig
 from app.agent.deep import REVISE_PROMPT, DeepAnalysis, Plan, with_plan
 from app.agent.earlier_work import earlier_work_context, with_earlier_work
 from app.agent.events import EmitEvent, PlanEvent, PrivacyEvent, ReviewEvent
-from app.agent.figures import unverified_figures
+from app.agent.figures import figures_outside_code, unverified_figures
 from app.agent.glossary import GlossaryEntry, glossary_context, with_glossary
 from app.agent.history import HistoryMessage, earlier_answers, history_messages
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
@@ -61,6 +61,8 @@ class AgentOutcome:
     verified: bool = False
     """True when at least one run_python call succeeded during this turn."""
     reprompted: bool = False
+    figures_outside_code: int = 0
+    """How many figures in an answer that ran code appear in none of its code or output."""
     privacy: PrivacySession | None = None
     """The answer's privacy session (masking summary; reused to mask follow-ups)."""
     analysis: dict[str, Any] | None = None
@@ -200,6 +202,16 @@ class AgentService:
             await stream.reset()
         else:
             answer = (last.text or "").strip()
+        outside = (
+            figures_outside_code(
+                answer,
+                toolbox.trace,
+                toolbox.outputs.values(),
+                [asked, *(m.text or "" for m in recent)],
+            )
+            if toolbox.successful_code_runs
+            else []
+        )
         outcome = AgentOutcome(
             answer=answer,
             model=str(last.meta.get("model") or self._settings.llm_model),
@@ -210,6 +222,7 @@ class AgentService:
             artifact_ids=toolbox.artifact_ids,
             verified=toolbox.successful_code_runs > 0,
             reprompted=reprompted,
+            figures_outside_code=len(outside),
             privacy=privacy,
             analysis=analysis,
         )
@@ -219,6 +232,7 @@ class AgentService:
             tool_calls=len(outcome.tool_calls),
             verified=outcome.verified,
             reprompted=reprompted,
+            figures_outside_code=outcome.figures_outside_code,
             exit_reason=result.get("exit_reason"),
             latency_ms=outcome.latency_ms,
         )

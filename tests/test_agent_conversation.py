@@ -114,3 +114,38 @@ async def test_notes_can_be_turned_off(settings: Settings) -> None:
     await run.ask("now by month", history=_earlier())
 
     assert run.generator.calls[0][-1].text == "now by month"
+
+
+async def test_figures_outside_the_code_output_are_counted_not_enforced(
+    settings: Settings,
+) -> None:
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="print(df_balance.net_worth.sum())"),
+            answer("Net worth was NZ$949,278m, up 4.2% on the year before."),
+        ],
+        ExecutionResult(stdout="949278"),
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.figures_outside_code == 1  # 4.2 was not printed
+    assert not outcome.reprompted
+    assert outcome.answer == "Net worth was NZ$949,278m, up 4.2% on the year before."
+
+
+async def test_figures_from_code_or_conversation_are_not_counted(settings: Settings) -> None:
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="print(round(df.x.mean(), 2))  # threshold 750"),
+            answer("The mean is 61.25, above the 750 threshold you set and the 48 from before."),
+        ],
+        ExecutionResult(stdout="61.25"),
+    )
+    history = [HistoryMessage("user", "earlier"), HistoryMessage("assistant", "It was 48.")]
+
+    outcome = await run.ask("And the mean?", history=history)
+
+    assert outcome.figures_outside_code == 0

@@ -19,7 +19,9 @@ from haystack.dataclasses import ChatMessage, ChatRole
 
 from app.agent.datasets import DatasetFiles, ParquetSource, RunLocalFiles, assign_variables
 from app.agent.deep import REVISE_PROMPT, DeepAnalysis, Plan, with_plan
+from app.agent.earlier_work import EarlierAnswer, earlier_work_context, with_earlier_work
 from app.agent.events import EmitEvent, PlanEvent, PrivacyEvent, ReviewEvent
+from app.agent.figures import unverified_figures
 from app.agent.glossary import GlossaryEntry, glossary_context, with_glossary
 from app.agent.prompts import MAX_STEPS_ANSWER, SYSTEM_PROMPT, VERIFY_PROMPT
 from app.agent.streaming import AnswerStream
@@ -49,6 +51,8 @@ class AgentUnavailableError(ServiceUnavailableError):
 class HistoryMessage:
     role: Literal["user", "assistant"]
     content: str
+    tool_calls: Sequence[dict[str, Any]] = ()
+    """For an answer: the tool calls behind it (code and output), as stored."""
 
 
 @dataclass(slots=True)
@@ -106,8 +110,10 @@ class AgentService:
     ) -> AgentOutcome:
         """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
-        Safety net: if the model answers without running any code, it is asked once to
-        verify its answer with run_python before the answer is accepted.
+        Safety net: if the model answers without running any code and the answer states a
+        figure that was not already in front of it (question, conversation, notes on earlier
+        work), it is asked once to verify the answer with run_python. Replies that need no
+        data ("thanks", rewording an earlier answer) are accepted as they are.
 
         Deep mode plans first, gets more steps, and has the draft reviewed (and revised once
         when the review finds issues) before answering; see app.agent.deep.
@@ -134,7 +140,13 @@ class AgentService:
             generator = privacy.guard(model) if privacy else model
             # The question as the model sees it: with the workspace's definitions.
             context = glossary_context(glossary, question, self._settings.agent_glossary_max_chars)
-            defined = with_glossary(question, context)
+            work = earlier_work_context(
+                _earlier_answers(history),
+                self._settings.agent_earlier_work_answers,
+                self._settings.agent_earlier_work_max_chars,
+            )
+            defined = with_earlier_work(with_glossary(question, context), work)
+            recent = self._history_messages(history)
             planner = DeepAnalysis(generator) if deep else None
             plan = await planner.plan(defined, views) if planner else Plan()
             if plan.steps:
@@ -148,14 +160,21 @@ class AgentService:
                 ),
             )
             asked = with_plan(defined, plan.steps) if deep else defined
-            messages = [*self._history_messages(history), ChatMessage.from_user(asked)]
+            messages = [*recent, ChatMessage.from_user(asked)]
             result = await self._run(agent, messages, stream)
             usage = TokenUsage.of_agent_result(result)
             reprompted = False
 
-            if toolbox.code_runs == 0 and result.get("exit_reason") != _MAX_STEPS:
+            unchecked = (
+                unverified_figures(
+                    (result["last_message"].text or ""), [asked, *(m.text or "" for m in recent)]
+                )
+                if toolbox.code_runs == 0 and result.get("exit_reason") != _MAX_STEPS
+                else []
+            )
+            if unchecked:
                 reprompted = True
-                logger.info("agent_reprompted_to_verify")
+                logger.info("agent_reprompted_to_verify", figures=len(unchecked))
                 # The unverified answer was streamed as a draft; it will be replaced.
                 await stream.reset()
                 follow_up = [m for m in result["messages"] if not m.is_from(ChatRole.SYSTEM)]
@@ -287,6 +306,18 @@ class AgentService:
             for m in recent
             if m.content
         ]
+
+
+def _earlier_answers(history: Sequence[HistoryMessage]) -> list[EarlierAnswer]:
+    """Each earlier answer with the question it followed, oldest first."""
+    answers: list[EarlierAnswer] = []
+    question = ""
+    for message in history:
+        if message.role == "user":
+            question = message.content
+        elif message.tool_calls:
+            answers.append(EarlierAnswer(question, message.tool_calls))
+    return answers
 
 
 @asynccontextmanager

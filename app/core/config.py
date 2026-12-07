@@ -136,6 +136,9 @@ class Settings(LLMSettings):
     # Agent
     agent_max_steps: int = Field(default=20, ge=1)
     agent_history_messages: int = Field(default=20, ge=0)
+    agent_earlier_work_answers: int = Field(default=3, ge=0)
+    """How many recent answers get notes on their code and output in the next question."""
+    agent_earlier_work_max_chars: int = Field(default=6_000, ge=0)
     agent_tool_result_max_chars: int = Field(default=8_000, ge=500)
     agent_run_timeout_s: float = Field(default=600.0, gt=0)
     agent_deep_max_steps: int = Field(default=40, ge=1)

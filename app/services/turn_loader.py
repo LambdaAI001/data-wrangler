@@ -48,7 +48,7 @@ class TurnLoader:
             assistant_position=message.position + 1,
             question=message.content,
             history=[
-                HistoryMessage(row.role.value, row.content)
+                HistoryMessage(row.role.value, row.content, row.tool_calls or ())
                 for row in rows
                 if row.position < message.position and row.content and row.error_message is None
             ],

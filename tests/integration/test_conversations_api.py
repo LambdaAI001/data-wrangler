@@ -88,8 +88,13 @@ async def test_second_turn_sees_conversation_history(live: LiveApp) -> None:
         await ask(client, conversation_id, "Second question?")
 
     second_turn_first_call = scripted.calls[2]
-    texts = [m.text for m in second_turn_first_call if not m.is_from("system")]
-    assert texts == ["First question?", "First answer.", "Second question?"]
+    texts = [m.text or "" for m in second_turn_first_call if not m.is_from("system")]
+    assert texts[:2] == ["First question?", "First answer."]
+    # The new question carries notes on how the first answer was computed (from its saved
+    # tool calls), so the model can build on that code instead of starting over.
+    assert texts[2].startswith("Second question?")
+    assert "How earlier answers in this conversation were computed" in texts[2]
+    assert "print(1)" in texts[2]
 
 
 async def test_llm_failure_streams_error_and_unblocks_the_conversation(live: LiveApp) -> None:

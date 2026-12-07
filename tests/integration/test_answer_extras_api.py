@@ -55,6 +55,23 @@ async def test_failed_follow_ups_do_not_fail_the_turn(live: LiveApp) -> None:
         assert detail["messages"][1]["follow_ups"] is None
 
 
+async def test_no_follow_ups_for_a_reply_that_used_no_data(live: LiveApp) -> None:
+    suggestions = scripted(answer("- Should never be asked for"))
+    async with live.client(
+        scripted(answer("Glad that helped. Want it broken down by region?")),
+        FakeExecutor(),
+        follow_ups=suggestions,
+    ) as client:
+        conversation_id = await new_conversation(client)
+
+        events = await ask(client, conversation_id, "thank you")
+
+        assert [name for name, _ in events][-2:] == ["answer", "done"]
+        assert suggestions.calls == []
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        assert detail["messages"][1]["tool_calls"] in (None, [])
+
+
 async def test_answer_feedback_can_be_set_changed_and_cleared(live: LiveApp) -> None:
     async with live.client(answered("Done."), FakeExecutor()) as client:
         conversation_id = await new_conversation(client)

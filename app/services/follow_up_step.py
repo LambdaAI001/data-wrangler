@@ -46,6 +46,8 @@ class FollowUpStep:
         """Suggest next questions, record their cost, save and stream them."""
         if not outcome.answer.strip():
             return
+        if not outcome.verified:
+            return  # "thanks", a reworded answer, a refusal: nothing to suggest next
         if self._settings.privacy_enabled and outcome.privacy is None:
             return  # never send unmasked text to the model
         if await self._budget_spent(turn.workspace_id):

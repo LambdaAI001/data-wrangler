@@ -158,6 +158,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
               conversationId={conversationId}
               content={content}
               verified={verified}
+              usedData={steps.length > 0}
               onOpenCode={verified && steps.length > 0 ? () => open("code") : undefined}
               privacy={props.privacy ?? null}
               deep={(props.plan?.length ?? 0) > 0 || Boolean(props.review)}

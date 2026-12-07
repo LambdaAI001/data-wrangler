@@ -5,6 +5,7 @@ import {
   CopyIcon,
   FileDownIcon,
   InfoIcon,
+  MessageCircleIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
   ShieldQuestionIcon,
@@ -160,6 +161,27 @@ function DetailsAction({ meta }: { meta: AnswerMeta }) {
   );
 }
 
+/** A reply that used no tool at all ("thanks", a reworded answer): nothing to verify. */
+function NoDataBadge() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          tabIndex={0}
+          className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <MessageCircleIcon className="size-3.5" aria-hidden="true" />
+          No data used
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-64">
+        Bella replied without looking at your data. Any figures in it were already worked out
+        earlier in this chat.
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 function VerifiedBadge({ verified, onOpen }: { verified: boolean; onOpen?: () => void }) {
   const Icon = verified ? ShieldCheckIcon : ShieldQuestionIcon;
   const hint = verified
@@ -216,6 +238,8 @@ export interface AnswerFooterProps {
   conversationId: string;
   content: string;
   verified: boolean;
+  /** False when the reply used no tool at all: shows "No data used" instead of "Not verified". */
+  usedData?: boolean;
   onOpenCode?: () => void;
   privacy: PrivacySummary | null;
   /** A deep analysis answer (shows a badge). */
@@ -229,9 +253,10 @@ export interface AnswerFooterProps {
 export function AnswerFooter(props: AnswerFooterProps) {
   const { conversationId, content, verified, onOpenCode, privacy, messageId, feedback, meta, onRewrite, deep } =
     props;
+  const usedData = props.usedData ?? true;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <VerifiedBadge verified={verified} onOpen={onOpenCode} />
+      {verified || usedData ? <VerifiedBadge verified={verified} onOpen={onOpenCode} /> : <NoDataBadge />}
       {deep && (
         <span className="inline-flex h-6 items-center gap-1 rounded-full bg-brand/10 px-2 text-xs font-medium text-brand">
           <BrainCircuitIcon className="size-3.5" aria-hidden="true" />

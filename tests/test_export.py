@@ -89,6 +89,16 @@ def test_unverified_answer_is_labelled() -> None:
     assert "not verified" in page
 
 
+def test_reply_that_used_no_data_is_labelled_as_such() -> None:
+    report = _report("Glad that helped.", steps=[])
+    report.turns[0].used_data = False
+
+    assert "no data used" in render_html(report)
+    assert "not verified" not in render_html(report)
+    document = Document(io.BytesIO(render_docx(report)))
+    assert any("no data used" in p.text for p in document.paragraphs)
+
+
 def test_charts_are_embedded_in_both_formats() -> None:
     report = _report("See chart.")
     report.turns[0].charts.append(("chart_1.png", PNG))

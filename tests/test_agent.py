@@ -197,14 +197,14 @@ async def test_answer_without_code_is_sent_back_for_verification(settings: Setti
 
 
 async def test_verification_reprompt_happens_only_once(settings: Settings) -> None:
-    run = Run(settings, [answer("Hello! Ask me about your data."), answer("Hello again!")])
+    run = Run(settings, [answer("Total sales were 48,210."), answer("Total sales were 48,210.")])
 
-    outcome = await run.ask("hi")
+    outcome = await run.ask("What were total sales?")
 
     assert len(run.generator.calls) == 2
     assert outcome.reprompted
     assert not outcome.verified
-    assert outcome.answer == "Hello again!"
+    assert outcome.answer == "Total sales were 48,210."
 
 
 async def test_history_is_sent_to_the_model(settings: Settings) -> None:

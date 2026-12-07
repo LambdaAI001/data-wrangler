@@ -123,6 +123,27 @@ describe("AssistantTurn", () => {
     expect(screen.getByRole("button", { name: "Answer details: nim · 1,234 tokens · $0.0012 · 4.2 s" })).toBeInTheDocument();
   });
 
+  it("labels a reply that used no data, instead of calling it unverified", async () => {
+    const answerWith = (entries: Step[]) => (
+      <AssistantTurn panelKey="m2" conversationId="conv" entries={entries} artifacts={[]} content="Glad that helped." />
+    );
+    const { rerender } = wrap(answerWith([]));
+    await screen.findByText("Glad that helped.");
+    expect(screen.getByText("No data used")).toBeInTheDocument();
+    expect(screen.queryByText("Not verified")).not.toBeInTheDocument();
+    // Looked at the data but ran no code: still flagged.
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <TooltipProvider>
+            {answerWith([{ kind: "step", callId: "c1", tool: "list_datasets", args: {}, status: "done" }])}
+          </TooltipProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Not verified")).toBeInTheDocument();
+  });
+
   it("formats partial metadata", () => {
     expect(formatMeta({ model: null, promptTokens: null, completionTokens: null, costUsd: null, latencyMs: 900 })).toBe("0.9 s");
   });

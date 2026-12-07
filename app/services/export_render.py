@@ -43,10 +43,18 @@ class ReportTurn:
     charts: list[tuple[str, bytes | None]] = field(default_factory=list)
     """(filename, PNG); the PNG is None for a chart that could not be rendered."""
     steps: list[CodeStep] = field(default_factory=list)
+    used_data: bool = True
+    """False when the answer touched no tool at all ("thanks", a reworded answer)."""
 
     @property
     def verified(self) -> bool:
         return any(not step.is_error for step in self.steps)
+
+    @property
+    def status(self) -> str:
+        if self.verified:
+            return "verified by code"
+        return "not verified" if self.used_data else "no data used"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +73,7 @@ section.turn{border-top:1px solid #d1d9e0;padding-top:1rem;margin-top:1.5rem}
 .question{font-weight:600;font-size:1.05rem} .error{color:#cf222e}
 .badge{display:inline-block;font-size:.75rem;padding:.1rem .45rem;border-radius:1rem;
 background:#dafbe1;color:#116329;margin-left:.4rem} .badge.no{background:#fff1e5;color:#953800}
+.badge.plain{background:#eef0f3;color:#57606a}
 table{border-collapse:collapse;margin:.6rem 0} th,td{border:1px solid #d1d9e0;padding:.3rem .6rem}
 img{max-width:100%;border:1px solid #d1d9e0;border-radius:4px;margin:.5rem 0}
 pre{background:#f6f8fa;padding:.75rem;overflow:auto;border-radius:4px;font-size:.85rem}
@@ -93,11 +102,8 @@ def render_html(report: Report) -> str:
         + "</p>",
     ]
     for number, turn in enumerate(report.turns, start=1):
-        badge = (
-            "<span class='badge'>verified by code</span>"
-            if turn.verified
-            else "<span class='badge no'>not verified</span>"
-        )
+        tone = "" if turn.verified else " no" if turn.used_data else " plain"
+        badge = f"<span class='badge{tone}'>{turn.status}</span>"
         parts.append(
             f"<section class='turn'><p class='question'>{number}. {esc(turn.question)}</p>"
         )
@@ -142,8 +148,7 @@ def render_docx(report: Report) -> bytes:
             document.add_paragraph(turn.error)
         else:
             _markdown_to_docx(document, turn.answer)
-            status = "verified by code" if turn.verified else "not verified"
-            note = document.add_paragraph(f"{turn.model or ''} · {status}")
+            note = document.add_paragraph(f"{turn.model or ''} · {turn.status}")
             note.runs[0].italic = True
         for _, png in turn.charts:
             if png is None:

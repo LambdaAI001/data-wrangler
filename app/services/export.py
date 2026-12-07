@@ -96,6 +96,7 @@ class ExportService:
                 message.error_message,
                 message.model,
             )
+            turn.used_data = bool(message.tool_calls)
             for call in message.tool_calls or []:
                 if call.get("tool") == "run_python":
                     turn.steps.append(

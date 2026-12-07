@@ -28,6 +28,7 @@ import {
   useObjectUrl,
   type LoadedArtifact,
 } from "./artifacts";
+import { chartTables, toCsv, type ChartTable } from "./chart-data";
 
 const VegaChart = lazy(() => import("./VegaChart"));
 
@@ -107,6 +108,13 @@ export function ArtifactViewer({ artifactId, mode = "inline", onOpen, className 
     }
   }
 
+  function downloadData(table: ChartTable, index: number, count: number) {
+    const url = URL.createObjectURL(new Blob([toCsv(table.rows)], { type: "text/csv;charset=utf-8" }));
+    triggerDownload(url, chartFilename(artifactId, count > 1 ? `data-${index + 1}.csv` : "data.csv"));
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
+  const tables = data.kind === "vegalite" ? chartTables(data.spec) : [];
+
   const toolbar = (
     <div
       className={cn(
@@ -130,6 +138,11 @@ export function ArtifactViewer({ artifactId, mode = "inline", onOpen, className 
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => void downloadVega("png")}>Download PNG</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void downloadVega("svg")}>Download SVG</DropdownMenuItem>
+            {tables.map((table, index) => (
+              <DropdownMenuItem key={table.name} onSelect={() => downloadData(table, index, tables.length)}>
+                {tables.length > 1 ? `Download data ${index + 1} (CSV)` : "Download data (CSV)"}
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (

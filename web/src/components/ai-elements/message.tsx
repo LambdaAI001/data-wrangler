@@ -336,7 +336,9 @@ export const MessageResponse = memo(
   ),
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
-    nextProps.isAnimating === prevProps.isAnimating
+    nextProps.isAnimating === prevProps.isAnimating &&
+    // Bella: answers pass memoised components (dataset previews); re-render when they change.
+    prevProps.components === nextProps.components
 );
 
 MessageResponse.displayName = "MessageResponse";

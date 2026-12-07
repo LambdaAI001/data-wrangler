@@ -30,8 +30,6 @@ from tests.streaming_fakes import (
 
 pytestmark = pytest.mark.anyio
 
-pytestmark = pytest.mark.anyio
-
 
 async def _ask(
     settings: Settings, generator: Any, *results: ExecutionResult
@@ -55,7 +53,7 @@ def _narrated_tool_call(narration: str, code: str) -> ChatMessage:
     return ChatMessage.from_assistant(narration, tool_calls=call.tool_calls, meta=call.meta)
 
 
-async def test_agent_streams_narration_resets_before_tools_then_streams_answer(
+async def test_agent_holds_back_short_narration_then_streams_the_answer(
     settings: Settings,
 ) -> None:
     final = "Net worth was **NZ$949,278m** in 2007. " * 8  # long enough to flush by size
@@ -65,12 +63,10 @@ async def test_agent_streams_narration_resets_before_tools_then_streams_answer(
 
     outcome, events = await _ask(settings, generator, ExecutionResult(stdout="949278"))
 
-    first_tool = kinds(events).index("tool_call")
-    assert kinds(events)[first_tool - 1] == "reset"
-    assert set(kinds(events)[: first_tool - 1]) == {"delta"}
-    assert kinds(events)[first_tool : first_tool + 2] == ["tool_call", "tool_result"]
-    assert set(kinds(events)[first_tool + 2 :]) == {"delta"}
-    assert drafts(events) == ["I'll compute it.", final]
+    # The narration was never shown, so nothing had to be erased.
+    assert kinds(events)[:2] == ["tool_call", "tool_result"]
+    assert set(kinds(events)[2:]) == {"delta"}
+    assert drafts(events) == [final]
     assert outcome.answer == final.strip()  # the final answer is unchanged
     assert not any("SECRET_CODE" in d for d in deltas(events))
 
@@ -112,8 +108,10 @@ async def test_agent_resets_when_the_fallback_model_takes_over_mid_answer(
 
     assert outcome.answer == "Done."
     assert outcome.model == "fallback"
-    assert kinds(events)[:3] == ["delta", "reset", "tool_call"]
-    assert drafts(events)[-1] == "Done."
+    # The primary's half answer was still held back: dropped, never shown or erased.
+    assert kinds(events)[:2] == ["tool_call", "tool_result"]
+    assert "reset" not in kinds(events)
+    assert drafts(events) == ["Done."]
 
 
 async def test_agent_step_limit_leaves_no_open_draft(settings: Settings) -> None:

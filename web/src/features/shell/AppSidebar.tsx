@@ -65,39 +65,55 @@ interface AppSidebarProps {
   onOpenPalette: () => void;
 }
 
+/** One row of the sidebar: plain text and icon, a soft pill when hovered or current. */
+export const SIDEBAR_ROW =
+  "h-9 gap-3 rounded-full px-3 text-sm text-sidebar-foreground/90 [&_svg]:size-[1.125rem] data-active:font-medium";
+
 export function AppSidebar({ me, workspace, items, onOpenPalette }: AppSidebarProps) {
   const { pathname } = useLocation();
   const { isMobile, setOpenMobile } = useSidebar();
   const closeOnMobile = () => {
     if (isMobile) setOpenMobile(false);
   };
+  const openSearch = () => {
+    closeOnMobile();
+    onOpenPalette();
+  };
+  const shortcut = isMac ? "⌘K" : "Ctrl K";
 
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="gap-2">
-        <Link
-          to="/chat"
-          onClick={closeOnMobile}
-          className="flex items-center gap-2.5 rounded-md px-1 py-1 outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:px-0"
-          aria-label="Bella home"
-        >
-          <BellaMark />
-          <span className="flex min-w-0 flex-col leading-tight group-data-[collapsible=icon]:hidden">
-            <span className="text-[0.95rem] font-semibold tracking-tight">Bella</span>
-            <span className="text-[0.7rem] text-muted-foreground">Britam AI Data Analyst</span>
-          </span>
-        </Link>
-        {me && me.workspaces.length > 0 && workspace && (
-          <WorkspaceSwitcher workspaces={me.workspaces} current={workspace} />
-        )}
-        <SidebarMenu className="mt-1">
+      <SidebarHeader className="gap-3 px-3 pt-3">
+        <div className="flex h-9 items-center gap-1 group-data-[collapsible=icon]:justify-center">
+          <Link
+            to="/chat"
+            onClick={closeOnMobile}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-full px-1 py-0.5 outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:flex-none group-data-[collapsible=icon]:px-0"
+            aria-label="Bella home"
+          >
+            <BellaMark className="size-7" />
+            <span className="truncate text-lg font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
+              Bella
+            </span>
+          </Link>
+          <button
+            type="button"
+            onClick={openSearch}
+            title={`Search (${shortcut})`}
+            aria-label="Search"
+            aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
+            className="flex size-9 shrink-0 items-center justify-center rounded-full text-sidebar-foreground/70 outline-hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:hidden [&_svg]:size-[1.125rem]"
+          >
+            <SearchIcon />
+          </button>
+        </div>
+        <SidebarMenu className="gap-0.5">
           <SidebarMenuItem>
             <SidebarMenuButton
               asChild
-              variant="outline"
               tooltip="New chat"
               isActive={pathname === "/chat"}
-              className="h-9 rounded-full border border-sidebar-border bg-background font-medium shadow-xs data-[active=true]:bg-background data-[active=true]:text-sidebar-foreground"
+              className={SIDEBAR_ROW}
             >
               <Link to="/chat" onClick={closeOnMobile}>
                 <SquarePenIcon />
@@ -105,21 +121,10 @@ export function AppSidebar({ me, workspace, items, onOpenPalette }: AppSidebarPr
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
-        </SidebarMenu>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="Search"
-              onClick={() => {
-                closeOnMobile();
-                onOpenPalette();
-              }}
-            >
+          <SidebarMenuItem className="hidden group-data-[collapsible=icon]:block">
+            <SidebarMenuButton tooltip={`Search (${shortcut})`} onClick={openSearch} className={SIDEBAR_ROW}>
               <SearchIcon />
               <span>Search</span>
-              <kbd className="ml-auto rounded border bg-background px-1.5 font-mono text-[0.65rem] text-muted-foreground group-data-[collapsible=icon]:hidden">
-                {isMac ? "⌘K" : "Ctrl K"}
-              </kbd>
             </SidebarMenuButton>
           </SidebarMenuItem>
           {items
@@ -128,7 +133,7 @@ export function AppSidebar({ me, workspace, items, onOpenPalette }: AppSidebarPr
               const active = isActivePath(pathname, item.to);
               return (
                 <SidebarMenuItem key={item.to}>
-                  <SidebarMenuButton asChild isActive={active} tooltip={item.label}>
+                  <SidebarMenuButton asChild isActive={active} tooltip={item.label} className={SIDEBAR_ROW}>
                     <NavLink to={item.to} onClick={closeOnMobile} aria-current={active ? "page" : undefined}>
                       <item.icon />
                       <span>{item.label}</span>
@@ -140,77 +145,22 @@ export function AppSidebar({ me, workspace, items, onOpenPalette }: AppSidebarPr
         </SidebarMenu>
       </SidebarHeader>
 
-      <div aria-hidden="true" className="mx-3 h-px shrink-0 bg-sidebar-border group-data-[collapsible=icon]:hidden" />
-
-      <SidebarContent>
+      <SidebarContent className="px-1">
         <RecentConversations onNavigate={closeOnMobile} />
       </SidebarContent>
 
-      <SidebarFooter>
-        <UserMenu me={me} />
+      <SidebarFooter className="px-3 pb-3">
+        <UserMenu me={me} workspace={workspace} />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   );
 }
 
-function WorkspaceSwitcher({ workspaces, current }: { workspaces: Workspace[]; current: Workspace }) {
-  const switchWorkspace = useSwitchWorkspace();
-  const { isMobile } = useSidebar();
-  return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <SidebarMenuButton
-              size="lg"
-              tooltip={`Workspace: ${current.name}`}
-              aria-label={`Workspace: ${current.name}. Switch workspace`}
-              className="border bg-background shadow-xs data-[state=open]:bg-sidebar-accent group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:shadow-none"
-            >
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-brand text-[0.7rem] font-semibold text-brand-foreground">
-                {current.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-sm font-medium">{current.name}</span>
-                <span className="truncate text-[0.7rem] text-muted-foreground capitalize">
-                  {current.role}
-                </span>
-              </span>
-              <ChevronsUpDownIcon className="ml-auto text-muted-foreground" />
-            </SidebarMenuButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-64"
-            align="start"
-            side={isMobile ? "bottom" : "right"}
-            sideOffset={4}
-          >
-            <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-            <DropdownMenuGroup>
-              {workspaces.map((w) => (
-                <DropdownMenuItem key={w.id} onSelect={() => switchWorkspace(w.id)} className="gap-2">
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-md border bg-background text-[0.7rem] font-semibold">
-                    {w.name.slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{w.name}</span>
-                  <RoleBadge role={w.role} />
-                  <CheckIcon
-                    className={w.id === current.id ? "text-primary" : "invisible"}
-                    aria-label={w.id === current.id ? "Current workspace" : undefined}
-                  />
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </SidebarMenuItem>
-    </SidebarMenu>
-  );
-}
-
-function UserMenu({ me }: { me: Me | undefined }) {
+function UserMenu({ me, workspace }: { me: Me | undefined; workspace: Workspace | null }) {
   const { user, signOut } = useSession();
+  const switchWorkspace = useSwitchWorkspace();
+  const workspaces = me?.workspaces ?? [];
   const { theme, setTheme } = useTheme();
   const { isMobile } = useSidebar();
   const name = me?.name ?? user?.profile.name ?? null;
@@ -226,24 +176,24 @@ function UserMenu({ me }: { me: Me | undefined }) {
               size="lg"
               tooltip={name ?? email ?? "Account"}
               aria-label="Account menu"
-              className="data-[state=open]:bg-sidebar-accent"
+              className="h-12 gap-3 rounded-xl px-2 data-[state=open]:bg-sidebar-accent"
             >
-              <Avatar className="size-8 rounded-lg">
-                <AvatarFallback className="rounded-lg bg-brand/10 text-xs font-semibold text-brand">
+              <Avatar className="size-8">
+                <AvatarFallback className="bg-brand text-xs font-semibold text-brand-foreground">
                   {letters}
                 </AvatarFallback>
               </Avatar>
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
                 <span className="truncate text-sm font-medium">{name ?? email ?? "Signed in"}</span>
-                {name && email && (
-                  <span className="truncate text-[0.7rem] text-muted-foreground">{email}</span>
+                {workspace && (
+                  <span className="truncate text-xs text-muted-foreground">{workspace.name}</span>
                 )}
               </span>
               <ChevronsUpDownIcon className="ml-auto text-muted-foreground" />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-(--radix-dropdown-menu-trigger-width) min-w-60"
+            className="w-(--radix-dropdown-menu-trigger-width) min-w-64"
             side={isMobile ? "top" : "right"}
             align="end"
             sideOffset={4}
@@ -255,6 +205,29 @@ function UserMenu({ me }: { me: Me | undefined }) {
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
+            {workspaces.length > 0 && (
+              <>
+                <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
+                <DropdownMenuGroup>
+                  {workspaces.map((w) => (
+                    <DropdownMenuItem
+                      key={w.id}
+                      onSelect={() => switchWorkspace(w.id)}
+                      className="gap-2"
+                      aria-label={`Workspace: ${w.name}${w.id === workspace?.id ? " (current)" : ""}`}
+                    >
+                      <span className="flex size-6 shrink-0 items-center justify-center rounded-md border bg-background text-[0.7rem] font-semibold">
+                        {w.name.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{w.name}</span>
+                      <RoleBadge role={w.role} />
+                      <CheckIcon className={w.id === workspace?.id ? "text-primary" : "invisible"} />
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuLabel>Theme</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
               {THEMES.map(({ value, label, icon: Icon }) => (

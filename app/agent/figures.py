@@ -1,12 +1,17 @@
-"""The "no number without code" safety net for answers given without running code.
+"""The "no number without code" checks on an answer's figures.
 
 An answer that ran no code is accepted when every figure in it was already in front of the
 model: in the question, the conversation so far, or the notes on how earlier answers were
 computed. Any other figure may have been invented, so the model is asked to verify it.
+
+For an answer that did run code, figures found in none of its code or output are counted
+(``figures_outside_code``) and recorded, not enforced: some follow legitimately from the
+output, and the rate decides whether this should ever become a check.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 # 1,234.56  -12  0.7955  96.77%  (not part of a word or identifier, such as "df2" or "v1.2").
 _NUMBER = re.compile(r"(?<![\w.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?![\w.]\d)")
@@ -45,3 +50,18 @@ def unverified_figures(answer: str, known: Iterable[str]) -> list[str]:
     for text in known:
         seen |= figures(text)
     return sorted(f for f in figures(answer) - seen if not _trivial(f))
+
+
+def figures_outside_code(
+    answer: str,
+    trace: Iterable[Mapping[str, Any]],
+    outputs: Iterable[str],
+    known: Iterable[str],
+) -> list[str]:
+    """Figures in an answer that ran code but that appear in none of its code, output or ``known``.
+
+    Some are legitimate (a difference of two printed values, a rounded figure), so this is
+    measured, not enforced.
+    """
+    code = (str((call.get("arguments") or {}).get("code", "")) for call in trace)
+    return unverified_figures(answer, [*known, *outputs, *code])

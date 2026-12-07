@@ -8,8 +8,9 @@ from haystack.components.generators.chat import FallbackChatGenerator
 from haystack.components.generators.chat.types import ChatGenerator
 
 from app.agent.events import AgentEvent, ArtifactEvent, ToolCallEvent, ToolResultEvent
+from app.agent.history import HistoryMessage
 from app.agent.prompts import MAX_STEPS_ANSWER, VERIFY_PROMPT
-from app.agent.service import AgentOutcome, AgentService, AgentUnavailableError, HistoryMessage
+from app.agent.service import AgentOutcome, AgentService, AgentUnavailableError
 from app.core.config import Settings
 from app.db.models import Artifact
 from app.executor import ArtifactFile, ExecutionResult
@@ -196,6 +197,28 @@ async def test_answer_without_code_is_sent_back_for_verification(settings: Setti
     assert sum(1 for m in second_run_messages if m.is_from("system")) == 1
 
 
+async def test_answer_after_only_failed_code_is_sent_back(settings: Settings) -> None:
+    # Code that failed verified nothing: figures in the answer still need checking.
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="df_balance['missing']"),
+            answer("Net worth was about 900 billion."),
+            tool_call("run_python", code="print(df_balance)"),
+            answer("Verified: NZ$949,278m."),
+        ],
+        ExecutionResult(stdout="", error="KeyError: 'missing'"),
+        ExecutionResult(stdout="949278"),
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.reprompted
+    assert outcome.verified
+    assert outcome.answer == "Verified: NZ$949,278m."
+    assert run.generator.calls[2][-1].text == VERIFY_PROMPT
+
+
 async def test_verification_reprompt_happens_only_once(settings: Settings) -> None:
     run = Run(settings, [answer("Total sales were 48,210."), answer("Total sales were 48,210.")])
 
@@ -231,14 +254,62 @@ async def test_history_window_keeps_only_recent_messages(settings: Settings) -> 
     assert texts == ["newer", "now"]
 
 
-async def test_step_limit_gives_an_honest_answer(settings: Settings) -> None:
+async def test_step_limit_writes_up_what_was_established(settings: Settings) -> None:
     settings = settings.model_copy(update={"agent_max_steps": 2})
-    run = Run(settings, [tool_call("run_python", code="1"), tool_call("run_python", code="2")])
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="print(df_balance.shape)"),
+            tool_call("run_python", code="print(df_balance.net_worth.sum())"),
+            answer("I did not finish. So far: net worth totals 949,278."),
+        ],
+        ExecutionResult(stdout="(10, 3)"),
+        ExecutionResult(stdout="949278"),
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.answer == "I did not finish. So far: net worth totals 949,278."
+    assert outcome.verified
+    assert not outcome.reprompted
+    system, user = run.generator.calls[-1]  # one tool-free call: no conversation replayed
+    assert "step limit" in (system.text or "")
+    assert "print(df_balance.net_worth.sum())" in (user.text or "")
+    assert "949278" in (user.text or "")
+    assert outcome.prompt_tokens == 10 + 10 + 20  # the write-up is counted
+
+
+async def test_step_limit_with_nothing_established_gives_the_generic_answer(
+    settings: Settings,
+) -> None:
+    settings = settings.model_copy(update={"agent_max_steps": 2})
+    run = Run(
+        settings,
+        [tool_call("run_python", code="1/0"), tool_call("run_python", code="2/0")],
+        ExecutionResult(stdout="", error="ZeroDivisionError"),
+        ExecutionResult(stdout="", error="ZeroDivisionError"),
+    )
 
     outcome = await run.ask()
 
     assert outcome.answer == MAX_STEPS_ANSWER
-    assert not outcome.reprompted
+    assert len(run.generator.calls) == 2  # no write-up call
+
+
+async def test_step_limit_write_up_failure_gives_the_generic_answer(settings: Settings) -> None:
+    settings = settings.model_copy(update={"agent_max_steps": 2})
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="1"),
+            tool_call("run_python", code="2"),
+            RuntimeError("provider down"),
+        ],
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.answer == MAX_STEPS_ANSWER
 
 
 async def test_provider_failure_becomes_llm_unavailable(settings: Settings) -> None:

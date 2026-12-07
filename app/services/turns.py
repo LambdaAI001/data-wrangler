@@ -257,6 +257,7 @@ class TurnRunner:
                 "bella.model": outcome.model,
                 "bella.verified": outcome.verified,
                 "bella.reprompted": outcome.reprompted,
+                "bella.figures_outside_code": outcome.figures_outside_code,
                 "bella.tool_calls": len(outcome.tool_calls),
                 "gen_ai.usage.input_tokens": outcome.prompt_tokens,
                 "gen_ai.usage.output_tokens": outcome.completion_tokens,

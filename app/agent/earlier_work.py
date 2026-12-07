@@ -43,16 +43,26 @@ def _successful_runs(tool_calls: Sequence[Mapping[str, Any]]) -> list[Mapping[st
     ]
 
 
-def _note(number: int, answer: EarlierAnswer) -> str | None:
-    runs = _successful_runs(answer.tool_calls)[-_RUNS_PER_ANSWER:]
-    if not runs:
-        return None
-    parts = [f"Earlier answer {number}, to: {_clip(answer.question, 200)}"]
-    for run in runs:
+def code_notes(
+    tool_calls: Sequence[Mapping[str, Any]],
+    *,
+    runs: int = _RUNS_PER_ANSWER,
+    output_chars: int = _OUTPUT_CHARS,
+) -> str:
+    """The last ``runs`` successful code runs, each as its code and output, oldest first."""
+    parts = []
+    for run in _successful_runs(tool_calls)[-runs:] if runs > 0 else []:
         code = _clip(str(run["arguments"]["code"]), _CODE_CHARS)
-        output = _clip(str(run.get("output") or "(printed nothing)"), _OUTPUT_CHARS)
+        output = _clip(str(run.get("output") or "(printed nothing)"), output_chars)
         parts.append(f"Code:\n```python\n{code}\n```\nOutput:\n```\n{output}\n```")
     return "\n".join(parts)
+
+
+def _note(number: int, answer: EarlierAnswer) -> str | None:
+    notes = code_notes(answer.tool_calls)
+    if not notes:
+        return None
+    return f"Earlier answer {number}, to: {_clip(answer.question, 200)}\n{notes}"
 
 
 def earlier_work_context(answers: Sequence[EarlierAnswer], max_answers: int, max_chars: int) -> str:

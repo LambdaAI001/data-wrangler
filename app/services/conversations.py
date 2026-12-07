@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.glossary import GlossaryEntry
-from app.agent.service import HistoryMessage
+from app.agent.history import HistoryMessage
 from app.auth.permissions import Permission
 from app.core.config import Settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError

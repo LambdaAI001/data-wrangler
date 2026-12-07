@@ -21,12 +21,10 @@ from tests.streaming_fakes import (
 
 pytestmark = pytest.mark.anyio
 
-pytestmark = pytest.mark.anyio
-
 
 async def test_deltas_are_coalesced_by_time_and_size_with_a_final_flush() -> None:
     clock, sent = Clock(), Recorder()
-    stream = AnswerStream(sent, flush_interval_s=0.075, flush_chars=10, clock=clock)
+    stream = AnswerStream(sent, flush_interval_s=0.075, flush_chars=10, hold_chars=0, clock=clock)
 
     await stream.on_chunk(text("Hel"))  # the first text goes out at once
     await stream.on_chunk(text("lo"))
@@ -51,7 +49,7 @@ async def test_deltas_are_coalesced_by_time_and_size_with_a_final_flush() -> Non
 
 async def test_empty_usage_and_reasoning_chunks_are_not_streamed() -> None:
     sent = Recorder()
-    stream = AnswerStream(sent)
+    stream = AnswerStream(sent, hold_chars=0)
 
     await stream.on_chunk(StreamingChunk(content="", meta={"model": "m", "usage": {"x": 1}}))
     await stream.flush()
@@ -61,7 +59,7 @@ async def test_empty_usage_and_reasoning_chunks_are_not_streamed() -> None:
 
 async def test_text_before_a_tool_call_is_flushed_then_reset() -> None:
     clock, sent = Clock(), Recorder()
-    stream = AnswerStream(sent, clock=clock)
+    stream = AnswerStream(sent, clock=clock, hold_chars=0)
 
     await stream.on_chunk(text("Let me "))
     await stream.on_chunk(text("check."))  # buffered (same instant)
@@ -79,7 +77,7 @@ async def test_text_before_a_tool_call_is_flushed_then_reset() -> None:
 
 async def test_tool_call_without_streamed_text_sends_no_reset() -> None:
     sent = Recorder()
-    stream = AnswerStream(sent)
+    stream = AnswerStream(sent, hold_chars=0)
 
     await stream.on_chunk(tool_chunk())
     await stream.emit(ToolCallEvent(call_id="c1", tool="run_python", arguments={}))
@@ -89,7 +87,7 @@ async def test_tool_call_without_streamed_text_sends_no_reset() -> None:
 
 async def test_tool_events_close_the_draft_first() -> None:
     clock, sent = Clock(), Recorder()
-    stream = AnswerStream(sent, clock=clock)
+    stream = AnswerStream(sent, clock=clock, hold_chars=0)
     await stream.on_chunk(text("Narration "))
     await stream.on_chunk(text("pending"))
 
@@ -101,7 +99,7 @@ async def test_tool_events_close_the_draft_first() -> None:
 
 async def test_reset_drops_pending_text_and_resets_only_when_text_was_sent() -> None:
     clock, sent = Clock(), Recorder()
-    stream = AnswerStream(sent, clock=clock)
+    stream = AnswerStream(sent, clock=clock, hold_chars=0)
 
     await stream.reset()
     assert sent.events == []
@@ -117,7 +115,7 @@ async def test_reset_drops_pending_text_and_resets_only_when_text_was_sent() -> 
 
 async def test_a_different_model_taking_over_resets_the_draft() -> None:
     clock, sent = Clock(), Recorder()
-    stream = AnswerStream(sent, clock=clock)
+    stream = AnswerStream(sent, clock=clock, hold_chars=0)
 
     await stream.on_chunk(text("Primary ", model="primary"))
     await stream.on_chunk(text("half", model="primary"))  # pending, then dropped
@@ -136,13 +134,49 @@ async def test_a_failing_emitter_stops_streaming_without_raising() -> None:
         calls += 1
         raise ConnectionError("redis down")
 
-    stream = AnswerStream(broken)
+    stream = AnswerStream(broken, hold_chars=0)
     await stream.on_chunk(text("a"))
     await stream.on_chunk(text("b"))
     await stream.flush()
     await stream.reset()
 
     assert calls == 1
+
+
+async def test_short_narration_before_a_tool_call_is_never_shown() -> None:
+    clock, sent = Clock(), Recorder()
+    stream = AnswerStream(sent, clock=clock, hold_chars=40)
+
+    await stream.on_chunk(text("Let me check the data."))
+    await stream.on_chunk(tool_chunk())
+    await stream.emit(ToolCallEvent(call_id="c1", tool="run_python", arguments={}))
+    await stream.on_chunk(result_chunk())
+    await stream.on_chunk(text("Short answer."))
+    await stream.flush()  # the end of the run sends what is held
+
+    assert kinds(sent.events) == ["tool_call", "delta"]
+    assert drafts(sent.events) == ["Short answer."]
+
+
+async def test_held_text_goes_out_once_the_draft_is_long_enough() -> None:
+    clock, sent = Clock(), Recorder()
+    stream = AnswerStream(sent, clock=clock, hold_chars=20)
+
+    await stream.on_chunk(text("South grew "))
+    assert sent.events == []
+    await stream.on_chunk(text("fastest, by 96.77%"))
+
+    assert deltas(sent.events) == ["South grew fastest, by 96.77%"]
+
+
+async def test_long_narration_already_shown_is_still_reset() -> None:
+    clock, sent = Clock(), Recorder()
+    stream = AnswerStream(sent, clock=clock, hold_chars=10)
+
+    await stream.on_chunk(text("A long explanation of the plan."))
+    await stream.emit(ToolCallEvent(call_id="c1", tool="run_python", arguments={}))
+
+    assert kinds(sent.events) == ["delta", "reset", "tool_call"]
 
 
 # --- AgentService -------------------------------------------------------------------

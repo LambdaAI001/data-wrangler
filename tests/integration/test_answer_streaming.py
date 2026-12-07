@@ -45,11 +45,12 @@ async def test_answer_streams_as_deltas_and_replays_them(live: LiveApp) -> None:
     names = [name for name, _ in events]
     first_tool = names.index("tool_call")
     assert names[0] == "message_start"
-    assert names[first_tool - 1] == "answer_reset"
-    assert names.index("answer_delta") < first_tool
+    # The short narration before the tool call was held back, so nothing was erased.
+    assert "answer_delta" not in names[:first_tool]
+    assert "answer_reset" not in names
     assert names[-2:] == ["answer", "done"]
     assert "answer_delta" in names[first_tool:]
-    assert _drafts(events) == ["Checking.", final]
+    assert _drafts(events) == [final]
     assert events[-2][1]["content"] == final
 
     assert replay.status_code == 200
@@ -58,7 +59,8 @@ async def test_answer_streams_as_deltas_and_replays_them(live: LiveApp) -> None:
 
 
 async def test_a_draft_is_reset_before_an_error(live: LiveApp) -> None:
-    generator = _generator(FailsMidStream("Half", RuntimeError("provider died")))
+    long_draft = "Half an answer, long enough to be shown before the provider fails. " * 4
+    generator = _generator(FailsMidStream(long_draft, RuntimeError("provider died")))
     async with live.client(generator, FakeExecutor()) as client:
         conversation_id = await new_conversation(client)
         events = await ask(client, conversation_id, "Question?")
@@ -71,3 +73,12 @@ async def test_a_draft_is_reset_before_an_error(live: LiveApp) -> None:
         "done",
     ]
     assert events[3][1]["code"] == "llm_unavailable"
+
+
+async def test_a_short_draft_cut_off_by_an_error_is_never_shown(live: LiveApp) -> None:
+    generator = _generator(FailsMidStream("Half", RuntimeError("provider died")))
+    async with live.client(generator, FakeExecutor()) as client:
+        conversation_id = await new_conversation(client)
+        events = await ask(client, conversation_id, "Question?")
+
+    assert [name for name, _ in events] == ["message_start", "error", "done"]

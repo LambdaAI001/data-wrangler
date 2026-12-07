@@ -10,6 +10,11 @@ not to be the final answer:
 - the answer is sent back for verification with code (the caller calls ``reset``);
 - a fallback model takes over after the primary failed mid-answer.
 
+The start of each draft is held back until it reaches ``hold_chars``. Narration before a
+tool call ("Let me check the data.") is usually shorter, so it is dropped without ever
+being shown, instead of appearing and being erased. A real answer passes the threshold
+within moments, and the end-of-run ``flush`` sends whatever is held.
+
 Every agent event, tool events included, goes out through this stream, so a reset always
 precedes the tool events that follow it. The final ``answer`` event stays authoritative.
 Answer text is never logged or put on spans.
@@ -28,6 +33,7 @@ logger = structlog.get_logger(__name__)
 
 FLUSH_INTERVAL_S = 0.075
 FLUSH_CHARS = 200
+HOLD_CHARS = 160
 
 
 class AnswerStream:
@@ -37,11 +43,15 @@ class AnswerStream:
         *,
         flush_interval_s: float = FLUSH_INTERVAL_S,
         flush_chars: int = FLUSH_CHARS,
+        hold_chars: int = HOLD_CHARS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._emit = emit
         self._flush_interval_s = flush_interval_s
         self._flush_chars = flush_chars
+        self._hold_chars = hold_chars
+        self._draft_chars = 0
+        """Text received for the current draft, sent or not."""
         self._clock = clock
         self._pending: list[str] = []
         self._pending_chars = 0
@@ -55,8 +65,9 @@ class AnswerStream:
     async def emit(self, event: AgentEvent) -> None:
         """Send a tool or artifact event, after closing any open draft.
 
-        Text in the same model reply as tool calls is narration, not the answer, so the
-        draft is flushed and reset before the tool events. Failures propagate, as before.
+        Text in the same model reply as tool calls is narration, not the answer: a draft
+        already showing is flushed and reset before the tool events; one still held back
+        is dropped. Failures propagate, as before.
         """
         await self._close_draft(keep_pending=True)
         self._in_tool_calls = False
@@ -87,6 +98,9 @@ class AnswerStream:
             self._draft_model = model
         self._pending.append(chunk.content)
         self._pending_chars += len(chunk.content)
+        self._draft_chars += len(chunk.content)
+        if self._draft_chars < self._hold_chars:
+            return  # possibly narration before a tool call: not shown yet
         if (
             self._pending_chars >= self._flush_chars
             or self._clock() - self._last_flush >= self._flush_interval_s
@@ -109,11 +123,13 @@ class AnswerStream:
         await self._close_draft(keep_pending=False)
 
     async def _close_draft(self, *, keep_pending: bool) -> None:
-        if keep_pending:
+        # Text still held back when the draft closes was never shown: drop it, no reset.
+        if keep_pending and self._sent:
             await self.flush()
         else:
             self._pending.clear()
             self._pending_chars = 0
+        self._draft_chars = 0
         self._draft_model = None
         if self._sent:
             self._sent = False

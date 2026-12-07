@@ -54,10 +54,8 @@ class AgentToolbox:
         self.trace: list[dict[str, Any]] = []
         self.artifact_ids: list[uuid.UUID] = []
         self.successful_code_runs = 0
-
-    @property
-    def code_runs(self) -> int:
-        return sum(1 for entry in self.trace if entry["tool"] == "run_python")
+        self.outputs: dict[str, str] = {}
+        """Each call's output as the model saw it, by call id (the trace keeps less)."""
 
     def tools(self) -> list[Tool]:
         return [
@@ -146,6 +144,7 @@ class AgentToolbox:
         TOOL_DURATION.record(duration_ms / 1000, {"tool": tool})
 
         output = _truncate(output, self._settings.agent_tool_result_max_chars)
+        self.outputs[call_id] = output
         self.trace.append(
             {
                 "call_id": call_id,

@@ -17,7 +17,8 @@ from app.executor.base import ArtifactFile, ExecutionResult
 logger = structlog.get_logger(__name__)
 
 _UNAVAILABLE = "The code sandbox is unavailable right now. Try again shortly."
-# Time for transfer and queueing on top of the code's own limit.
+# Time for transfer and start-up on top of the code's own limit. Waiting for a free
+# sandbox slot happens before the request, so it is not counted here.
 _OVERHEAD_S = 60.0
 _CONNECT_ATTEMPTS = 3
 _CONNECT_BACKOFF_S = 1.0
@@ -29,6 +30,9 @@ class SandboxExecutor:
 
     Dataset files travel with every request; the sandbox keeps nothing between runs, so
     no tenant's data can be left behind for the next one.
+
+    The sandbox runs `slots` executions at a time. Runs beyond that wait here, before
+    their request is sent, so a queue never eats into a run's own time limit.
     """
 
     def __init__(
@@ -39,8 +43,10 @@ class SandboxExecutor:
         *,
         max_artifacts: int,
         max_artifact_bytes: int,
+        slots: int = 1,
     ) -> None:
         self._http = http
+        self._slots = anyio.Semaphore(slots)
         self._url = url.rstrip("/")
         self._token = token
         self._max_artifacts = max_artifacts
@@ -56,7 +62,12 @@ class SandboxExecutor:
         fields = {variable: f"dataset-{n}" for n, variable in enumerate(datasets)}
         request = json.dumps({"code": code, "timeout_s": timeout_s, "datasets": fields})
         files = [(fields[v], Path(p)) for v, p in datasets.items()]
+        async with self._slots:
+            return await self._send(request, files, timeout_s)
 
+    async def _send(
+        self, request: str, files: list[tuple[str, Path]], timeout_s: float
+    ) -> ExecutionResult:
         for attempt in range(1, _CONNECT_ATTEMPTS + 1):
             body = await _MultipartStream.build(request, files)  # a stream is single-use
             try:

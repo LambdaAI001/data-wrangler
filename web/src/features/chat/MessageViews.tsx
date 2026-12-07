@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { RelatedQuestions, SourcesRow, type SourceDataset } from "./AnswerExtras";
 import { AnswerFooter, type AnswerMeta } from "./AnswerFooter";
 import { ArtifactViewer } from "./ArtifactViewer";
+import { useDatasetCode } from "./DatasetPeek";
 import { BellaAvatar } from "./Mascot";
 import { splitQuestion } from "./mentions";
 import { useOpenPanel, type PanelTab } from "./panel";
@@ -130,6 +131,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
       focusArtifactId: focus.artifactId,
     });
   const answered = !live && !streaming && !error && Boolean(content);
+  const components = useDatasetCode(props.sources ?? []);
 
   return (
     <PrivacyProvider summary={props.privacy} conversationId={conversationId} messageId={props.messageId ?? null}>
@@ -153,7 +155,11 @@ export function AssistantTurn(props: AssistantTurnProps) {
           ) : content ? (
             <MessageContent className="w-full text-[0.95rem] leading-relaxed">
               <div aria-hidden={streaming || undefined} aria-busy={streaming || undefined}>
-                <MessageResponse isAnimating={streaming} parseIncompleteMarkdown={streaming}>
+                <MessageResponse
+                  isAnimating={streaming}
+                  parseIncompleteMarkdown={streaming}
+                  components={components}
+                >
                   {content}
                 </MessageResponse>
               </div>

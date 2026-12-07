@@ -18,6 +18,14 @@ def test_unverified_figures() -> None:
     assert unverified_figures("Rounded, about 97%.", known) == ["97"]  # errs on the safe side
 
 
+def test_years_and_conventional_levels_are_not_figures() -> None:
+    # Seen live: a "thank you" reply offering a 2026 forecast and a p-value explanation
+    # were sent back to run code because of these.
+    assert unverified_figures("Shall I forecast 2026?", []) == []
+    assert unverified_figures("Below 0.05 (or 0.1, 0.01) is small; a 95% interval.", []) == []
+    assert unverified_figures("About 2,140 units, p = 0.04.", []) == ["0.04", "2140"]
+
+
 def _answer(question: str, code: str, output: str = "out") -> EarlierAnswer:
     return EarlierAnswer(
         question, [{"tool": "run_python", "arguments": {"code": code}, "output": output}]

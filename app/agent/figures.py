@@ -14,6 +14,10 @@ _NUMBER = re.compile(r"(?<![\w.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?![
 # Small whole numbers are everyday prose ("3 steps", "2 charts", "12 months"), not figures
 # worth a second model call. Anything larger, any decimal and any percentage counts.
 _TRIVIAL_MAX = 12
+# Calendar years ("a forecast for 2026") are not computed figures.
+_YEARS = range(1900, 2101)
+# Conventional significance and confidence levels ("p < 0.05", "a 95% interval").
+_CONVENTIONS = frozenset({"0.1", "0.05", "0.01", "0.001", "90", "95", "99"})
 
 
 def _normalise(token: str) -> str:
@@ -30,7 +34,9 @@ def figures(text: str) -> set[str]:
 
 
 def _trivial(figure: str) -> bool:
-    return figure.isdigit() and int(figure) <= _TRIVIAL_MAX
+    if figure in _CONVENTIONS:
+        return True
+    return figure.isdigit() and (int(figure) <= _TRIVIAL_MAX or int(figure) in _YEARS)
 
 
 def unverified_figures(answer: str, known: Iterable[str]) -> list[str]:

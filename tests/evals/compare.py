@@ -57,8 +57,8 @@ def _rate(results: list[dict[str, Any]], level: str | None = None) -> str:
 def summary_table(reports: list[dict[str, Any]]) -> list[str]:
     lines = [
         "| Model | Overall | Basic | Analyst | Senior | Median time | Total time "
-        "| Tokens (in/out) | Cost |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Tokens (in/out) | Cost | Outside code |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for report in reports:
         results = report["results"]
@@ -66,13 +66,15 @@ def summary_table(reports: list[dict[str, Any]]) -> list[str]:
         costs = [r["cost_usd"] for r in results if r.get("cost_usd") is not None]
         tokens_in = sum(r["prompt_tokens"] for r in results)
         tokens_out = sum(r["completion_tokens"] for r in results)
+        # Older reports predate the count.
+        outside = [c for r in results if (c := r.get("figures_outside_code")) is not None]
         lines.append(
             f"| {report['provider']}/{report['model']} | {_rate(results)} | "
             + " | ".join(_rate(results, level) for level in LEVELS)
             + f" | {statistics.median(latencies) if latencies else 0:.0f}s | {sum(latencies):.0f}s"
             + f" | {tokens_in:,}/{tokens_out:,} | "
             + (f"${sum(costs):.2f}" if costs else "unpriced")
-            + " |"
+            + (f" | {sum(outside)} in {len(outside)} answers |" if outside else " | - |")
         )
     return lines
 

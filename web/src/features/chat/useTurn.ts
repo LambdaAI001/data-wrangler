@@ -6,7 +6,7 @@ import { ApiError, apiFetch } from "@/api/client";
 import { readEvents } from "@/api/sse";
 
 import type { AnalysisMode } from "./analysis-mode";
-import { applyEvent, newLiveTurn, type LiveTurn } from "./turn";
+import { applyEvent, newLiveTurn, STOPPED_MESSAGE, type LiveTurn } from "./turn";
 
 /** Plain text of markdown, for a screen-reader announcement. */
 function plainText(markdown: string, max = 300): string {
@@ -24,8 +24,11 @@ function errorMessage(error: unknown): string {
 
 /**
  * Runs a turn: posts the question and applies the streamed events to a live turn, or
- * re-attaches to a turn still running server-side (after a reload). Stopping only stops
- * reading; the answer still completes on the server, so the conversation is then polled.
+ * re-attaches to a turn still running server-side (after a reload).
+ *
+ * Stopping asks the server to stop the turn and keeps reading until it confirms (the stream
+ * ends with a `stopped` error). If that request fails, it falls back to stopping reading:
+ * the answer then completes on the server, and the conversation is polled for it.
  */
 export function useTurn(conversationId: string) {
   const queryClient = useQueryClient();
@@ -33,7 +36,11 @@ export function useTurn(conversationId: string) {
   const [restore, setRestore] = useState<{ text: string; nonce: number } | null>(null);
   const [awaitingSince, setAwaitingSince] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [stopping, setStopping] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  /** The running turn's question id, once known, and whether Stop was pressed. */
+  const turnIdRef = useRef<string | null>(null);
+  const stopWantedRef = useRef(false);
   const runningRef = useRef(false);
   const mountedRef = useRef(true);
   /** User messages already followed (so a finished or stopped turn is not re-attached). */
@@ -47,6 +54,20 @@ export function useTurn(conversationId: string) {
     };
   }, []);
 
+  const requestStop = useCallback(
+    async (userMessageId: string) => {
+      try {
+        await apiFetch(`/api/v1/conversations/${conversationId}/messages/${userMessageId}/stop`, {
+          method: "POST",
+        });
+      } catch (error) {
+        toast.error("Could not stop the answer", { description: errorMessage(error) });
+        abortRef.current?.abort(); // at least stop watching it
+      }
+    },
+    [conversationId],
+  );
+
   const run = useCallback(
     async (
       question: string,
@@ -58,6 +79,9 @@ export function useTurn(conversationId: string) {
       const controller = new AbortController();
       abortRef.current = controller;
       let turn: LiveTurn = { ...newLiveTurn(question, Date.now()), userMessageId };
+      turnIdRef.current = userMessageId;
+      stopWantedRef.current = false;
+      setStopping(false);
       setLive(turn);
       setAwaitingSince(null);
       setAnnouncement("Bella is working on your question.");
@@ -70,6 +94,11 @@ export function useTurn(conversationId: string) {
           (event) => {
             turn = applyEvent(turn, event);
             if (turn.userMessageId) followed.current.add(turn.userMessageId);
+            if (turn.userMessageId && turnIdRef.current !== turn.userMessageId) {
+              turnIdRef.current = turn.userMessageId;
+              // Stop was pressed before the server named the turn: send it now.
+              if (stopWantedRef.current) void requestStop(turn.userMessageId);
+            }
             setLive(turn);
             if (event.event === "message_start") {
               // The question is saved and a new conversation now has its title: show it in the
@@ -105,6 +134,9 @@ export function useTurn(conversationId: string) {
               description: "Bella finishes it in the background; it will appear here when it is ready.",
             });
             setAnnouncement("Stopped. The answer will appear when it is ready.");
+          } else if (turn.error === STOPPED_MESSAGE) {
+            toast("Stopped", { description: "Bella stopped working on this answer." });
+            setAnnouncement("Stopped.");
           } else if (turn.error) {
             toast.error("Bella could not answer", { description: turn.error });
             setAnnouncement(`Bella could not answer: ${turn.error}`);
@@ -119,11 +151,13 @@ export function useTurn(conversationId: string) {
           queryClient.invalidateQueries({ queryKey: ["conversations"] }),
         ]);
         abortRef.current = null;
+        turnIdRef.current = null;
         runningRef.current = false;
+        if (mountedRef.current) setStopping(false);
         if (mountedRef.current) setLive(null);
       }
     },
-    [conversationId, queryClient],
+    [conversationId, queryClient, requestStop],
   );
 
   const send = useCallback(
@@ -159,8 +193,15 @@ export function useTurn(conversationId: string) {
     [conversationId, run],
   );
 
-  const stop = useCallback(() => abortRef.current?.abort(), []);
+  const stop = useCallback(() => {
+    if (!runningRef.current || stopWantedRef.current) return;
+    stopWantedRef.current = true;
+    setStopping(true);
+    setAnnouncement("Stopping…");
+    const id = turnIdRef.current;
+    if (id) void requestStop(id); // otherwise sent once message_start names the turn
+  }, [requestStop]);
   const stopAwaiting = useCallback(() => setAwaitingSince(null), []);
 
-  return { live, send, resume, stop, restore, awaitingSince, stopAwaiting, announcement };
+  return { live, send, resume, stop, stopping, restore, awaitingSince, stopAwaiting, announcement };
 }

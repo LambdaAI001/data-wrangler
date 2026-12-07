@@ -12,8 +12,10 @@ not to be the final answer:
 
 The start of each draft is held back until it reaches ``hold_chars``. Narration before a
 tool call ("Let me check the data.") is usually shorter, so it is dropped without ever
-being shown, instead of appearing and being erased. A real answer passes the threshold
-within moments, and the end-of-run ``flush`` sends whatever is held.
+being shown in the answer: it goes out as a ``NoteEvent`` instead (clients show it in the
+analysis steps), rather than appearing and being erased. Narration that was already
+showing is reset as before (clients keep the reset draft as a note). A real answer passes
+the threshold within moments, and the end-of-run ``flush`` sends whatever is held.
 
 Every agent event, tool events included, goes out through this stream, so a reset always
 precedes the tool events that follow it. The final ``answer`` event stays authoritative.
@@ -27,13 +29,20 @@ from collections.abc import Callable
 import structlog
 from haystack.dataclasses import StreamingChunk
 
-from app.agent.events import AgentEvent, AnswerDeltaEvent, AnswerResetEvent, EmitEvent
+from app.agent.events import (
+    AgentEvent,
+    AnswerDeltaEvent,
+    AnswerResetEvent,
+    EmitEvent,
+    NoteEvent,
+)
 
 logger = structlog.get_logger(__name__)
 
 FLUSH_INTERVAL_S = 0.075
 FLUSH_CHARS = 200
 HOLD_CHARS = 160
+NOTE_MAX_CHARS = 1_000
 
 
 class AnswerStream:
@@ -92,7 +101,7 @@ class AnswerStream:
         if chunk.tool_calls:
             # Never stream tool-call arguments. Text before them was narration.
             self._in_tool_calls = True
-            await self._close_draft(keep_pending=True)
+            await self._close_draft(keep_pending=True, narration=True)
             return
         if model is not None:
             self._draft_model = model
@@ -122,20 +131,23 @@ class AnswerStream:
         """Discard the draft: it will not be the final answer."""
         await self._close_draft(keep_pending=False)
 
-    async def _close_draft(self, *, keep_pending: bool) -> None:
-        # Text still held back when the draft closes was never shown: drop it, no reset.
+    async def _close_draft(self, *, keep_pending: bool, narration: bool = False) -> None:
+        held = "" if self._sent else "".join(self._pending).strip()
+        # Text still held back when the draft closes was never shown: no reset needed.
         if keep_pending and self._sent:
             await self.flush()
         else:
             self._pending.clear()
             self._pending_chars = 0
+        if narration and held:
+            await self._send(NoteEvent(held[:NOTE_MAX_CHARS]))
         self._draft_chars = 0
         self._draft_model = None
         if self._sent:
             self._sent = False
             await self._send(AnswerResetEvent())
 
-    async def _send(self, event: AnswerDeltaEvent | AnswerResetEvent) -> bool:
+    async def _send(self, event: AnswerDeltaEvent | AnswerResetEvent | NoteEvent) -> bool:
         """Send a draft event; returns False if it was not sent.
 
         An error here must not escape into the chat generator: the fallback generator

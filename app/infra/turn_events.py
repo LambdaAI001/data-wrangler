@@ -35,6 +35,13 @@ class TurnEvents:
             pipe.expire(key, self._retention_s)
             await pipe.execute()
 
+    async def request_stop(self, turn_id: str) -> None:
+        """Ask the worker answering this turn to stop (see app.services.turn_stop)."""
+        await self._redis.set(f"{self._key(turn_id)}:stop", "1", ex=self._retention_s)
+
+    async def stop_requested(self, turn_id: str) -> bool:
+        return bool(await self._redis.exists(f"{self._key(turn_id)}:stop"))
+
     async def exists(self, turn_id: str) -> bool:
         return bool(await self._redis.exists(self._key(turn_id)))
 

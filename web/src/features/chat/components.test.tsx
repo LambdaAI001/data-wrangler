@@ -12,7 +12,7 @@ import { Composer } from "./Composer";
 import { metaRows } from "./AnswerFooter";
 import { AssistantTurn, formatMeta } from "./MessageViews";
 import { PanelContext, type PanelState } from "./panel";
-import type { Step } from "./turn";
+import { STOPPED_MESSAGE, type Step } from "./turn";
 
 function wrap(ui: ReactNode, openPanel: (state: PanelState) => void = () => undefined) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -54,8 +54,13 @@ describe("Composer", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     expect(onSend).not.toHaveBeenCalled();
     expect(box).toHaveValue("next question");
-    fireEvent.click(screen.getByRole("button", { name: "Stop watching this answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop this answer" }));
     expect(onStop).toHaveBeenCalled();
+  });
+
+  it("cannot be stopped twice while stopping", () => {
+    wrap(<Composer onSend={vi.fn()} busy stopping onStop={vi.fn()} mentionOptions={datasets} />);
+    expect(screen.getByRole("button", { name: "Stopping this answer" })).toBeDisabled();
   });
 
   it("turns an @ mention into a dataset hint", () => {
@@ -79,6 +84,25 @@ describe("AssistantTurn", () => {
     { kind: "step", callId: "c1", tool: "list_datasets", args: {}, status: "done", durationMs: 20 },
     { kind: "step", callId: "c2", tool: "run_python", args: { code: "print(1)" }, output: "1", status: "done", durationMs: 1234 },
   ];
+
+  it("shows a stopped answer as the user's choice, not a failure", () => {
+    const onRewrite = vi.fn();
+    wrap(
+      <AssistantTurn
+        panelKey="m1"
+        conversationId="conv"
+        entries={steps}
+        artifacts={[]}
+        content=""
+        error={STOPPED_MESSAGE}
+        onRewrite={onRewrite}
+      />,
+    );
+    expect(screen.getByText(STOPPED_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Ask again/ }));
+    expect(onRewrite).toHaveBeenCalled();
+  });
 
   it("shows the live plan with step states", () => {
     wrap(

@@ -5,6 +5,7 @@ cost, which is what workspace usage reports and budgets sum. Best effort through
 no failure here ever fails the answer.
 """
 
+import dataclasses
 import uuid
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
@@ -25,6 +26,10 @@ from app.services.conversations import Turn
 from app.services.usage import UsageService, estimate_cost
 
 logger = structlog.get_logger(__name__)
+
+# First suggestion after an answer cut short by the step limit. The next turn gets notes on
+# the code that ran, so the analysis picks up where it stopped.
+CONTINUE_QUESTION = "Continue the analysis from where you stopped."
 
 SendEvent = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -64,6 +69,10 @@ class FollowUpStep:
         except Exception as exc:  # noqa: BLE001  (suggestions are optional)
             logger.warning("follow_ups_failed", error=repr(exc))
             return
+        if outcome.partial:
+            others = [q for q in result.questions if q != CONTINUE_QUESTION]
+            questions = [CONTINUE_QUESTION, *others][: max(len(result.questions), 1)]
+            result = dataclasses.replace(result, questions=questions)
         if not await self._save(message_id, result, outcome.model):
             return
         if result.questions:

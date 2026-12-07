@@ -1,5 +1,5 @@
 /** Messages in a conversation: the user's question and Bella's answer. */
-import { AlertTriangleIcon, AtSignIcon, RotateCcwIcon } from "lucide-react";
+import { AlertTriangleIcon, AtSignIcon, RotateCcwIcon, SquareIcon } from "lucide-react";
 
 import type { Message as ApiMessage, Feedback, PrivacySummary, ReviewInfo } from "@/api/types";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -19,6 +19,7 @@ import {
   datasetsUsed,
   isVerifiedMessage,
   stepsFromMessage,
+  STOPPED_MESSAGE,
   type ArtifactRef,
   type Step,
   type TimelineEntry,
@@ -83,6 +84,20 @@ export interface AssistantTurnProps {
 }
 
 function ErrorNotice({ error, onRetry }: { error: string; onRetry?: () => void }) {
+  if (error === STOPPED_MESSAGE) {
+    // The user's own choice, not a failure: neutral, with a way to ask again.
+    return (
+      <div className="flex items-center gap-2 rounded-xl border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
+        <SquareIcon className="size-3.5 shrink-0 fill-current" aria-hidden="true" />
+        <span className="flex-1">{error}</span>
+        {onRetry && (
+          <Button type="button" variant="outline" size="xs" className="shrink-0 bg-background" onClick={onRetry}>
+            <RotateCcwIcon /> Ask again
+          </Button>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       role="alert"

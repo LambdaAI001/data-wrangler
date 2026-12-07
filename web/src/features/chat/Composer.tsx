@@ -37,6 +37,8 @@ export interface ComposerProps {
   onSend: (question: string) => void;
   busy: boolean;
   onStop?: () => void;
+  /** Stop was pressed and the server has not confirmed yet. */
+  stopping?: boolean;
   /** Datasets the @ menu offers. */
   mentionOptions: readonly MentionOption[];
   /** The dataset chips, when the page owns them (the welcome screen's dataset scope). */
@@ -63,6 +65,7 @@ export function Composer({
   onSend,
   busy,
   onStop,
+  stopping = false,
   mentionOptions,
   mentions: controlledMentions,
   onMentionsChange,
@@ -264,8 +267,8 @@ export function Composer({
           <PromptInputSubmit
             status={busy ? "streaming" : undefined}
             onStop={onStop}
-            disabled={!busy && !text.trim()}
-            aria-label={busy ? "Stop watching this answer" : "Send"}
+            disabled={(!busy && !text.trim()) || stopping}
+            aria-label={stopping ? "Stopping this answer" : busy ? "Stop this answer" : "Send"}
             onClick={(event) => {
               event.preventDefault();
               send();

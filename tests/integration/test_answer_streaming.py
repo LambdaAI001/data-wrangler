@@ -45,8 +45,10 @@ async def test_answer_streams_as_deltas_and_replays_them(live: LiveApp) -> None:
     names = [name for name, _ in events]
     first_tool = names.index("tool_call")
     assert names[0] == "message_start"
-    # The short narration before the tool call was held back, so nothing was erased.
+    # The short narration before the tool call was held back (nothing erased) and sent as
+    # a note for the analysis steps.
     assert "answer_delta" not in names[:first_tool]
+    assert ("note", {"text": "Checking."}) in events[:first_tool]
     assert "answer_reset" not in names
     assert names[-2:] == ["answer", "done"]
     assert "answer_delta" in names[first_tool:]

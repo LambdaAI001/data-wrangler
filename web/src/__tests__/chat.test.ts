@@ -60,6 +60,19 @@ describe("applyEvent", () => {
     expect(turn.timeline[1]).toMatchObject({ kind: "step", callId: "c1" });
   });
 
+  it("note events go straight to the steps, never the draft", () => {
+    const turn = play([
+      ev("note", { text: "Checking  the\n totals row." }),
+      ev("tool_call", { call_id: "c1", tool: "run_python", arguments: {} }),
+      ev("note", { text: "   " }),
+    ]);
+    expect(turn.draft).toBe("");
+    expect(turn.timeline).toEqual([
+      { kind: "note", id: "note-0", text: "Checking the totals row." },
+      expect.objectContaining({ kind: "step", callId: "c1" }),
+    ]);
+  });
+
   it("answer_reset with no draft changes nothing; whitespace drafts are dropped without a note", () => {
     expect(applyEvent(empty, ev("answer_reset"))).toBe(empty);
     const turn = play([ev("answer_delta", { text: "  \n" }), ev("answer_reset")]);

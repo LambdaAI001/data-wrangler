@@ -250,6 +250,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
           onSend={(question) => void turn.send(question, mode)}
           busy={busy}
           onStop={turn.stop}
+          stopping={turn.stopping}
           mentionOptions={mentionOptions}
           mentionUploads={!restricted}
           uploadNote={restricted ? "Ready. This chat is limited to its own datasets; start a new chat to use it." : undefined}

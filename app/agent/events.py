@@ -43,6 +43,13 @@ class AnswerResetEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class NoteEvent:
+    """What the model said it would do before a tool step (narration, never the answer)."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class PrivacyEvent:
     """Personal data masked so far in this answer: distinct values by entity type."""
 
@@ -71,6 +78,7 @@ AgentEvent = (
     | ArtifactEvent
     | AnswerDeltaEvent
     | AnswerResetEvent
+    | NoteEvent
     | PrivacyEvent
     | PlanEvent
     | ReviewEvent

@@ -92,6 +92,8 @@ class Settings(LLMSettings):
     executor_backend: Literal["subprocess", "sandbox"] = "subprocess"
     sandbox_url: str = "http://sandbox:8090"
     sandbox_token: SecretStr | None = None
+    # Executions the sandbox runs at once; each worker queues the rest before sending.
+    sandbox_slots: int = Field(default=1, ge=1)
 
     # Background workers
     worker_concurrency: int = Field(default=4, ge=1)

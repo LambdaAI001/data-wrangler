@@ -11,6 +11,7 @@ output, and the rate decides whether this should ever become a check.
 
 import re
 from collections.abc import Iterable, Mapping
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 # 1,234.56  -12  0.7955  96.77%  (not part of a word or identifier, such as "df2" or "v1.2").
@@ -44,12 +45,39 @@ def _trivial(figure: str) -> bool:
     return figure.isdigit() and (int(figure) <= _TRIVIAL_MAX or int(figure) in _YEARS)
 
 
+def _places(figure: str) -> int:
+    return len(figure.partition(".")[2])
+
+
+def _rounds_from(figure: str, precise: list[Decimal]) -> bool:
+    """``figure`` is a known, more precise figure rounded (1379.591667 -> 1379.59 or 1380),
+    or a known fraction shown as a percentage (0.3530 -> 35.3). The same number, not new
+    arithmetic."""
+    places = _places(figure)
+    target = Decimal(figure)
+    step = Decimal(1).scaleb(-places)
+    for known in precise:
+        for value in (known, known * 100):
+            exponent = value.as_tuple().exponent
+            more_precise = isinstance(exponent, int) and -exponent > places
+            if more_precise and value.quantize(step, ROUND_HALF_UP) == target:
+                return True
+    return False
+
+
 def unverified_figures(answer: str, known: Iterable[str]) -> list[str]:
-    """Figures in ``answer`` that appear in none of the ``known`` texts, sorted."""
+    """Figures in ``answer`` that appear in none of the ``known`` texts, sorted.
+
+    A figure that is a rounding of a known figure counts as known.
+    """
     seen: set[str] = set()
     for text in known:
         seen |= figures(text)
-    return sorted(f for f in figures(answer) - seen if not _trivial(f))
+    new = [f for f in figures(answer) - seen if not _trivial(f)]
+    if not new:
+        return []
+    precise = [Decimal(f) for f in seen if "." in f]
+    return sorted(f for f in new if not _rounds_from(f, precise))
 
 
 def figures_outside_code(

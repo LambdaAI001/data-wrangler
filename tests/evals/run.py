@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import os
+import statistics
 import sys
 import tempfile
 import time
@@ -55,6 +56,8 @@ class CaseResult:
     cost_usd: float | None
     model: str | None
     answer: str
+    figures_outside_code: int | None = None
+    """Figures in the answer found in none of its code or output (None: no answer)."""
 
 
 def eval_settings(env_file: str | None = None, **overrides: Any) -> Settings:
@@ -172,6 +175,7 @@ async def run_case(
         cost_usd=None if cost is None else float(cost),
         model=outcome.model,
         answer=outcome.answer,
+        figures_outside_code=outcome.figures_outside_code,
     )
 
 
@@ -186,6 +190,18 @@ def by_level(results: list[CaseResult]) -> dict[str, dict[str, float]]:
     return out
 
 
+def outside_code_summary(counts: list[int | None]) -> str:
+    """One line on figures computed outside code, across the answers that have a count."""
+    known = [c for c in counts if c is not None]
+    if not known:
+        return "Figures outside code: not measured."
+    clean = sum(1 for c in known if c == 0)
+    return (
+        f"Figures outside code: {sum(known)} across {len(known)} answers "
+        f"(median {statistics.median(known):g}; {clean} answers had none)."
+    )
+
+
 def markdown(results: list[CaseResult], pass_rate: float, threshold: float, job: str = "") -> str:
     verdict = "PASSED" if pass_rate >= threshold else "FAILED"
     levels = ", ".join(
@@ -196,17 +212,21 @@ def markdown(results: list[CaseResult], pass_rate: float, threshold: float, job:
         "",
         f"By level: {levels}.",
         "",
-        "| Case | Level | Result | Problems | Latency | Tokens (in/out) |",
-        "|---|---|---|---|---|---|",
+        "| Case | Level | Result | Problems | Latency | Tokens (in/out) | Outside code |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in results:
         problems = "; ".join(r.problems) or ""
         mark = "pass" if r.passed else "**fail**"
         tokens = f"{r.prompt_tokens}/{r.completion_tokens}"
-        lines.append(f"| {r.id} | {r.level} | {mark} | {problems} | {r.latency_s}s | {tokens} |")
+        outside = "-" if r.figures_outside_code is None else str(r.figures_outside_code)
+        lines.append(
+            f"| {r.id} | {r.level} | {mark} | {problems} | {r.latency_s}s | {tokens} | {outside} |"
+        )
     total_in = sum(r.prompt_tokens for r in results)
     total_out = sum(r.completion_tokens for r in results)
     lines += ["", f"Total tokens: {total_in} in / {total_out} out."]
+    lines.append(outside_code_summary([r.figures_outside_code for r in results]))
     return "\n".join(lines) + "\n"
 
 

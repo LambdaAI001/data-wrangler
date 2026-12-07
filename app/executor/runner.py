@@ -1,7 +1,10 @@
 """Child-process entry point for SubprocessExecutor.
 
-Run as ``python -I runner.py request.json``. It must stay standalone: it imports nothing
-from ``app`` and runs with a minimal environment that holds no secrets.
+Run as ``python -I runner.py``. The process imports the analysis libraries first, then
+reads one request (JSON) from stdin, so the executor can start it before any code is
+ready and the import time is not part of a run. Each process serves exactly one request.
+It must stay standalone: it imports nothing from ``app`` and runs with a minimal
+environment that holds no secrets.
 """
 
 import ast
@@ -44,12 +47,15 @@ class CappedWriter(io.TextIOBase):
 
 
 def limit_resources(memory_bytes: int, cpu_seconds: int) -> None:
+    """Cap the address space, and the CPU time from now on (imports are not charged)."""
     if sys.platform == "win32":  # no rlimits on Windows; acceptable for local development only
         return
     import resource  # POSIX only
 
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    spent = int(usage.ru_utime + usage.ru_stime) + 1
     resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
+    resource.setrlimit(resource.RLIMIT_CPU, (spent + cpu_seconds, spent + cpu_seconds + 1))
 
 
 def run_code(code: str, namespace: dict[str, Any]) -> None:
@@ -107,7 +113,7 @@ class LargeDataset:
 
 def _sql_function(datasets: dict[str, str], memory_bytes: int) -> Any:
     """``sql(query)``: DuckDB over every dataset, each a view named by its variable."""
-    import duckdb  # imported after the limits apply
+    import duckdb
 
     con = duckdb.connect(
         config={
@@ -161,22 +167,6 @@ def count_rows(spec: dict[str, Any]) -> int:
         elif isinstance(item, list):
             stack.extend(item)
     return rows
-
-
-class LazyModule:
-    """Imports a module on first attribute access, so runs that never chart do not pay
-    for importing Altair."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __getattr__(self, attribute: str) -> Any:
-        import importlib
-
-        return getattr(importlib.import_module(self._name), attribute)
-
-    def __repr__(self) -> str:
-        return f"<module '{self._name}' (imported on first use)>"
 
 
 class ChartRecorder:
@@ -271,20 +261,29 @@ def _periods_to_timestamps(chart: Any) -> None:
             chart.data = data.assign(**{str(c): data[c].dt.to_timestamp() for c in periods})
 
 
-def main(request_path: str) -> None:
-    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
-    limit_resources(request["memory_bytes"], request["cpu_seconds"])
-
-    import matplotlib  # imported after the limits apply
+def main() -> None:
+    # Imported while the process waits for its request. Heavier optional libraries
+    # (scipy, statsmodels, sklearn) are left to the code: preloading them would take
+    # hundreds of megabytes of every run's address space limit.
+    import altair as alt
+    import duckdb  # noqa: F401  (used by sql())
+    import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
     import pandas as pd
+    import pyarrow.parquet  # noqa: F401  (used by pd.read_parquet)
 
     pd.set_option("display.max_columns", 50)
     pd.set_option("display.max_rows", 60)
     pd.set_option("display.width", 200)
+
+    raw = sys.stdin.buffer.read()
+    if not raw:
+        return  # the executor went away without sending a request
+    request = json.loads(raw)
+    limit_resources(request["memory_bytes"], request["cpu_seconds"])
 
     output = CappedWriter(request["max_output_chars"])
     error: str | None = None
@@ -301,7 +300,7 @@ def main(request_path: str) -> None:
         "pd": pd,
         "np": np,
         "plt": plt,
-        "alt": LazyModule("altair"),
+        "alt": alt,
         "show_chart": charts.show_chart,
     }
     eager_limit = request.get("eager_load_max_bytes", 0)
@@ -337,4 +336,4 @@ def main(request_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main()

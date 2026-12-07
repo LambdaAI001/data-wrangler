@@ -156,6 +156,7 @@ def build_executor(settings: Settings, http: httpx.AsyncClient) -> CodeExecutor:
             settings.sandbox_token.get_secret_value(),
             max_artifacts=settings.executor_max_artifacts,
             max_artifact_bytes=settings.executor_max_artifact_bytes,
+            slots=settings.sandbox_slots,
         )
     logger.warning("code_runs_without_sandbox", hint="development only")
     return SubprocessExecutor(ExecutorLimits.from_settings(settings))

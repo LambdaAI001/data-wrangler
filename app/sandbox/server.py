@@ -12,12 +12,14 @@ base64-encoded.
 """
 
 import base64
+import contextlib
 import functools
 import hmac
 import json
 import shutil
 import sys
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -136,8 +138,17 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
         )
         return JSONResponse(_serialise(result))
 
+    @contextlib.asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        await anyio.to_thread.run_sync(executor.prepare)  # the first run starts warm too
+        try:
+            yield
+        finally:
+            await anyio.to_thread.run_sync(executor.close)
+
     return Starlette(
-        routes=[Route("/health", health), Route("/v1/execute", execute, methods=["POST"])]
+        routes=[Route("/health", health), Route("/v1/execute", execute, methods=["POST"])],
+        lifespan=lifespan,
     )
 
 

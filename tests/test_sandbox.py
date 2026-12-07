@@ -9,6 +9,7 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import anyio
 import httpx
 import pandas as pd
 import pytest
@@ -212,3 +213,31 @@ async def test_client_rejects_unsafe_or_malformed_vegalite() -> None:
         result = await executor.execute("x", {}, timeout_s=5)
 
     assert [(a.filename, a.content_type) for a in result.artifacts] == [("ok.vl.json", vegalite)]
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+async def test_runs_beyond_the_sandbox_slots_wait_before_sending(slots: int) -> None:
+    in_flight = {"now": 0, "most": 0}
+
+    async def slow(_: httpx.Request) -> httpx.Response:
+        in_flight["now"] += 1
+        in_flight["most"] = max(in_flight["most"], in_flight["now"])
+        await anyio.sleep(0.05)
+        in_flight["now"] -= 1
+        return httpx.Response(200, json={"stdout": "ok\n", "error": None, "artifacts": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(slow)) as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=1, max_artifact_bytes=1, slots=slots
+        )
+        results = []
+
+        async def run() -> None:
+            results.append(await executor.execute("print('ok')", {}, timeout_s=5))
+
+        async with anyio.create_task_group() as runs:
+            for _ in range(4):
+                runs.start_soon(run)
+
+    assert [r.stdout for r in results] == ["ok\n"] * 4
+    assert in_flight["most"] == slots  # the rest queued here, not inside the sandbox

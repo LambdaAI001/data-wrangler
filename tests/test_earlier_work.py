@@ -15,7 +15,18 @@ def test_unverified_figures() -> None:
     assert unverified_figures("South grew 96.77%, from 950 to 1869.29.", known) == []
     assert unverified_figures("Over 3 steps and 12 months.", known) == []  # everyday prose
     assert unverified_figures("North grew 28.3% to 1,539.", known) == ["1539", "28.3"]
-    assert unverified_figures("Rounded, about 97%.", known) == ["97"]  # errs on the safe side
+    assert unverified_figures("Rounded, about 97%.", known) == []  # 96.77 rounded
+
+
+def test_roundings_of_printed_figures_count_as_printed() -> None:
+    printed = ["mean 1379.591667  share 0.3530  total 55250.92"]
+    assert unverified_figures("Mean KES 1,379.59 (about 1,380).", printed) == []
+    assert unverified_figures("South had 35.3% of sales.", printed) == []  # 0.3530 as a %
+    assert unverified_figures("Total 55,251.", printed) == []
+    # Different figures, or a rounding that is wrong, still count as new.
+    assert unverified_figures("Mean 1,379.6 and share 35.4%.", printed) == ["35.4"]
+    assert unverified_figures("Mean 1,378.", printed) == ["1378"]
+    assert unverified_figures("Up 55.25%.", printed) == ["55.25"]  # not 0.5525 printed
 
 
 def test_years_and_conventional_levels_are_not_figures() -> None:

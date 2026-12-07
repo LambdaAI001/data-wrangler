@@ -15,10 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import anyio
 import structlog
@@ -26,6 +27,7 @@ import structlog
 from app.core.config import Settings
 from app.executor.artifacts import is_acceptable
 from app.executor.base import ArtifactFile, ExecutionResult
+from app.executor.font_cache import FontCache
 
 logger = structlog.get_logger(__name__)
 
@@ -91,12 +93,25 @@ for root in sys.argv[1:]:
 """
 
 
+@dataclass(slots=True)
+class _Runner:
+    """A started runner process waiting for its one request, with its own directory."""
+
+    workdir: Path
+    process: "subprocess.Popen[bytes]"
+    log: IO[bytes]
+
+
 class SubprocessExecutor:
     """Runs each execution in a fresh ``python -I`` process in its own temp directory.
 
     With ``run_as`` (inside the sandbox container, whose server runs as a capability-
     restricted root) the code runs as that account instead, cannot read the server's
     files or environment, and is purged after every run.
+
+    One spare process is kept ready: it is started after the previous run's purge (so
+    nothing of that run can reach it), imports the libraries while idle, and serves the
+    next request. A process still never serves more than one run.
     """
 
     def __init__(
@@ -105,6 +120,9 @@ class SubprocessExecutor:
         self._limits = limits
         self._python = python
         self._run_as = run_as
+        self._spare: _Runner | None = None
+        self._spare_lock = threading.Lock()
+        self._fonts = FontCache(python)
 
     async def execute(
         self, code: str, datasets: Mapping[str, Path], timeout_s: float
@@ -118,57 +136,83 @@ class SubprocessExecutor:
     def _execute_blocking(
         self, code: str, datasets: dict[str, Path], timeout_s: float
     ) -> ExecutionResult:
+        runner = self._take_spare() or self._start_runner()
+        try:
+            return self._run(runner, code, datasets, timeout_s)
+        finally:
+            _stop(runner)
+            self.purge()
+            shutil.rmtree(runner.workdir, ignore_errors=True)
+            self.prepare()
+
+    def prepare(self) -> None:
+        """Start the spare process for the next run, if there is none."""
+        with self._spare_lock:
+            if self._spare is None:
+                self._spare = self._start_runner()
+
+    def close(self) -> None:
+        """Stop the spare process and remove its directory."""
+        with self._spare_lock:
+            spare, self._spare = self._spare, None
+        if spare is not None:
+            _stop(spare)
+            self.purge()  # the server cannot delete the account's files itself
+            shutil.rmtree(spare.workdir, ignore_errors=True)
+        self._fonts.remove()
+
+    def _take_spare(self) -> _Runner | None:
+        with self._spare_lock:
+            spare, self._spare = self._spare, None
+        if spare is not None and spare.process.poll() is not None:
+            # It died while waiting (a concurrent run's purge, say): start a fresh one.
+            _stop(spare)
+            shutil.rmtree(spare.workdir, ignore_errors=True)
+            return None
+        return spare
+
+    def _start_runner(self) -> _Runner:
         workdir = Path(tempfile.mkdtemp(prefix="bella-exec-"))
         if self._run_as is not None:
             workdir.chmod(0o755)  # the server must still read results once it hands it over
-        try:
-            return self._run_in(workdir, code, datasets, timeout_s)
-        finally:
-            self.purge()
-            shutil.rmtree(workdir, ignore_errors=True)
-
-    def _run_in(
-        self, workdir: Path, code: str, datasets: dict[str, Path], timeout_s: float
-    ) -> ExecutionResult:
-        artifacts_dir = workdir / "artifacts"
-        artifacts_dir.mkdir()
-        result_path = workdir / "result.json"
-        request_path = workdir / "request.json"
-        request_path.write_text(
-            json.dumps(
-                {
-                    "code": code,
-                    "datasets": {name: str(path.resolve()) for name, path in datasets.items()},
-                    "artifacts_dir": str(artifacts_dir),
-                    "result_path": str(result_path),
-                    "memory_bytes": self._limits.memory_bytes,
-                    "cpu_seconds": max(int(timeout_s) + 1, 1),
-                    "max_output_chars": self._limits.max_output_chars,
-                    "max_artifacts": self._limits.max_artifacts,
-                    "max_artifact_bytes": self._limits.max_artifact_bytes,
-                    "max_chart_rows": self._limits.max_chart_rows,
-                    "eager_load_max_bytes": self._limits.eager_load_max_bytes,
-                }
-            ),
-            encoding="utf-8",
+        (workdir / "artifacts").mkdir()
+        fonts = self._fonts.copy_into(workdir / ".matplotlib")
+        log = (workdir / "process.log").open("wb")
+        if self._run_as is not None:
+            # Hand the directory over only after the server's own files exist.
+            _hand_over([*fonts, workdir / "artifacts", workdir], self._run_as)
+        process = subprocess.Popen(  # noqa: S603  (fixed argv, no shell)
+            [self._python, "-I", str(_RUNNER)],
+            cwd=workdir,
+            env=self._child_env(workdir),
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            **self._identity(),
         )
-        log_path = workdir / "process.log"
+        return _Runner(workdir, process, log)
+
+    def _run(
+        self, runner: _Runner, code: str, datasets: dict[str, Path], timeout_s: float
+    ) -> ExecutionResult:
+        artifacts_dir = runner.workdir / "artifacts"
+        result_path = runner.workdir / "result.json"
+        request = {
+            "code": code,
+            "datasets": {name: str(path.resolve()) for name, path in datasets.items()},
+            "artifacts_dir": str(artifacts_dir),
+            "result_path": str(result_path),
+            "memory_bytes": self._limits.memory_bytes,
+            "cpu_seconds": max(int(timeout_s) + 1, 1),
+            "max_output_chars": self._limits.max_output_chars,
+            "max_artifacts": self._limits.max_artifacts,
+            "max_artifact_bytes": self._limits.max_artifact_bytes,
+            "max_chart_rows": self._limits.max_chart_rows,
+            "eager_load_max_bytes": self._limits.eager_load_max_bytes,
+        }
         try:
-            with log_path.open("wb") as log:
-                if self._run_as is not None:
-                    # Hand the directory over only after the server's own files exist.
-                    _hand_over([artifacts_dir, workdir], self._run_as)
-                completed = subprocess.run(  # noqa: S603  (fixed argv, no shell)
-                    [self._python, "-I", str(_RUNNER), str(request_path)],
-                    cwd=workdir,
-                    env=self._child_env(workdir),
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=timeout_s,
-                    check=False,
-                    **self._identity(),
-                )
+            # The time limit runs from the hand-off: a spare's imports are already done.
+            runner.process.communicate(json.dumps(request).encode(), timeout=timeout_s)
         except subprocess.TimeoutExpired:
             return ExecutionResult(
                 stdout="", error=f"Execution timed out after {timeout_s:g} seconds.", timed_out=True
@@ -176,9 +220,12 @@ class SubprocessExecutor:
 
         if not result_path.exists():
             # Killed (e.g. by the memory limit) or exited before reporting.
+            runner.log.flush()
+            log_path = runner.workdir / "process.log"
             tail = log_path.read_bytes()[-2000:].decode("utf-8", "replace").strip()
-            logger.warning("executor_child_failed", returncode=completed.returncode)
-            message = f"The code process exited unexpectedly (exit code {completed.returncode})."
+            returncode = runner.process.returncode
+            logger.warning("executor_child_failed", returncode=returncode)
+            message = f"The code process exited unexpectedly (exit code {returncode})."
             return ExecutionResult(stdout="", error=f"{message}\n{tail}".strip())
 
         report = json.loads(result_path.read_text(encoding="utf-8"))
@@ -214,6 +261,10 @@ class SubprocessExecutor:
             )
         except subprocess.TimeoutExpired:
             logger.error("executor_purge_timed_out")
+        # The account can empty its run directories but not remove them from the shared
+        # temp directory; the server removes what is left (crashes, the spare).
+        for leftover in Path(tempfile.gettempdir()).glob("bella-exec-*"):
+            shutil.rmtree(leftover, ignore_errors=True)
 
     def _collect_artifacts(
         self, directory: Path, items: list[dict[str, str]]
@@ -263,6 +314,15 @@ class SubprocessExecutor:
             }
         )
         return env
+
+
+def _stop(runner: _Runner) -> None:
+    if runner.process.poll() is None:
+        runner.process.kill()
+    runner.process.wait()
+    if runner.process.stdin is not None:
+        runner.process.stdin.close()
+    runner.log.close()
 
 
 def _hand_over(paths: list[Path], run_as: RunAs) -> None:

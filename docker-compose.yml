@@ -68,16 +68,18 @@ services:
 
   # Runs agent code. Isolated on purpose: an internal-only network (no internet, no
   # database, storage or Redis), read-only filesystem, no capabilities beyond those needed
-  # to run code as the unprivileged sandbox-runner account, and resource limits.
+  # to run code as the unprivileged sandbox-runner-N accounts, and resource limits.
   sandbox:
     build: .
     command:
       ["uvicorn", "app.sandbox.server:create_app", "--factory",
        "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
-    user: "0:0" # needed only to switch to sandbox-runner; see cap_drop/cap_add
+    user: "0:0" # needed only to switch to sandbox-runner-N; see cap_drop/cap_add
     environment:
       BELLA_SANDBOX_TOKEN: ${BELLA_SANDBOX_TOKEN:-local-sandbox-token}
+      # Runs go to sandbox-runner-1..N, one account per parallel slot (the image has 4).
       BELLA_SANDBOX_RUN_AS_USER: sandbox-runner
+      BELLA_SANDBOX_SLOTS: ${BELLA_SANDBOX_SLOTS:-2}
       # Datasets and executions live on disk-backed scratch space, not RAM-backed tmpfs.
       # /scratch is root-owned 0755: code can write only inside the directory handed to it.
       TMPDIR: /scratch
@@ -90,7 +92,10 @@ services:
     cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
-    mem_limit: 3g
+    # Each slot's run may use up to 2 GiB (BELLA_SANDBOX_MEMORY_MB): raise mem_limit with
+    # slots. Runs are single-threaded, so CPUs can stay low; more CPUs also make DuckDB
+    # reserve more address space per run, which counts against that 2 GiB.
+    mem_limit: 5g
     cpus: 2
     init: true
     networks: [sandbox]
@@ -167,6 +172,7 @@ services:
       BELLA_EXECUTOR_BACKEND: sandbox
       BELLA_SANDBOX_URL: http://sandbox:8090
       BELLA_SANDBOX_TOKEN: ${BELLA_SANDBOX_TOKEN:-local-sandbox-token}
+      BELLA_SANDBOX_SLOTS: ${BELLA_SANDBOX_SLOTS:-2}
     networks: [default, sandbox]
     # Answers can take minutes; let running ones finish on shutdown (see worker grace).
     stop_grace_period: 5m

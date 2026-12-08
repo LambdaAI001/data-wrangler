@@ -112,25 +112,36 @@ class LargeDataset:
 
 
 def _sql_function(datasets: dict[str, str], memory_bytes: int) -> Any:
-    """``sql(query)``: DuckDB over every dataset, each a view named by its variable."""
+    """``sql(query)``: DuckDB over every dataset, each a view named by its variable.
+
+    The connection opens on the first query: DuckDB's allocator reserves hundreds of
+    megabytes of address space (more with more CPUs), which runs without SQL should not
+    lose from their RLIMIT_AS budget.
+    """
     import duckdb
 
-    con = duckdb.connect(
-        config={
-            # Leave headroom under RLIMIT_AS for Python, pandas and the result itself.
-            "memory_limit": f"{max(memory_bytes // (4 * 1024 * 1024), 64)}MB",
-            "threads": 2,
-            "autoinstall_known_extensions": False,
-            "autoload_known_extensions": False,
-        }
-    )
-    for variable, path in datasets.items():
-        literal = "'" + path.replace("'", "''") + "'"
-        con.execute(f'CREATE VIEW "{variable}" AS SELECT * FROM read_parquet({literal})')  # noqa: S608
+    connection: list[Any] = []
+
+    def connect() -> Any:
+        con = duckdb.connect(
+            config={
+                # Leave headroom under RLIMIT_AS for Python, pandas and the result itself.
+                "memory_limit": f"{max(memory_bytes // (4 * 1024 * 1024), 64)}MB",
+                "threads": 2,
+                "autoinstall_known_extensions": False,
+                "autoload_known_extensions": False,
+            }
+        )
+        for variable, path in datasets.items():
+            literal = "'" + path.replace("'", "''") + "'"
+            con.execute(f'CREATE VIEW "{variable}" AS SELECT * FROM read_parquet({literal})')  # noqa: S608
+        return con
 
     def sql(query: str) -> Any:
         """Run DuckDB SQL; datasets are tables named by their variables. Returns a DataFrame."""
-        return con.execute(query).df()
+        if not connection:
+            connection.append(connect())
+        return connection[0].execute(query).df()
 
     return sql
 

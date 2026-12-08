@@ -241,3 +241,28 @@ async def test_runs_beyond_the_sandbox_slots_wait_before_sending(slots: int) -> 
 
     assert [r.stdout for r in results] == ["ok\n"] * 4
     assert in_flight["most"] == slots  # the rest queued here, not inside the sandbox
+
+
+async def test_the_sandbox_runs_one_execution_per_slot_at_once(tmp_path: Path) -> None:
+    app = create_app(SandboxSettings(token=SecretStr(TOKEN), slots=2, log_json=False))
+    signal = (tmp_path / "b-was-here").as_posix()
+    waits = f"import os, time\nwhile not os.path.exists({signal!r}): time.sleep(0.1)\nprint('a')"
+    signals = f"open({signal!r}, 'w').close()\nprint('b')"
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://sandbox") as http:
+        executor = SandboxExecutor(
+            http, "http://sandbox", TOKEN, max_artifacts=1, max_artifact_bytes=1, slots=2
+        )
+        results: dict[str, str] = {}
+
+        async def run(name: str, code: str) -> None:
+            result = await executor.execute(code, {}, timeout_s=60)
+            results[name] = result.stdout.strip() if result.ok else str(result.error)
+
+        async with anyio.create_task_group() as runs:
+            runs.start_soon(run, "a", waits)
+            await anyio.sleep(0.5)
+            runs.start_soon(run, "b", signals)
+
+    assert results == {"a": "a", "b": "b"}  # one slot would leave "a" waiting forever

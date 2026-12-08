@@ -16,6 +16,7 @@ import contextlib
 import functools
 import hmac
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -34,8 +35,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from app.core.logging import configure_logging
+from app.executor.accounts import RunAs
 from app.executor.base import ExecutionResult
-from app.executor.subprocess import ExecutorLimits, RunAs, SubprocessExecutor
+from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 
 logger = structlog.get_logger(__name__)
 
@@ -45,7 +47,10 @@ class SandboxSettings(BaseSettings):
 
     token: SecretStr
     run_as_user: str | None = None
-    """Account the code runs as. Required in containers; unset only for local tests."""
+    """Base name of the accounts code runs as: slot N uses ``<name>-N``. Required in
+    containers; unset only for local tests."""
+    slots: int = Field(default=1, ge=1)
+    """Runs executed at once, each in its own account. Workers must use the same value."""
     max_timeout_s: float = Field(default=120.0, gt=0)
     memory_mb: int = Field(default=2048, ge=256)
     max_output_chars: int = Field(default=20_000, ge=1_000)
@@ -72,21 +77,29 @@ def resolve_account(name: str) -> RunAs:
 def create_app(settings: SandboxSettings | None = None) -> Starlette:
     settings = settings or SandboxSettings()  # the token comes from the environment
     configure_logging(level=settings.log_level, json_logs=settings.log_json)
-    run_as = resolve_account(settings.run_as_user) if settings.run_as_user else None
-    if run_as is None:
+    if settings.run_as_user is None:
         logger.warning("sandbox_without_account_separation", hint="set BELLA_SANDBOX_RUN_AS_USER")
-    executor = SubprocessExecutor(
-        ExecutorLimits(
-            memory_bytes=settings.memory_mb * 1024 * 1024,
-            max_output_chars=settings.max_output_chars,
-            max_artifacts=settings.max_artifacts,
-            max_artifact_bytes=settings.max_artifact_bytes,
-            max_chart_rows=settings.max_chart_rows,
-        ),
-        run_as=run_as,
+    limits = ExecutorLimits(
+        memory_bytes=settings.memory_mb * 1024 * 1024,
+        max_output_chars=settings.max_output_chars,
+        max_artifacts=settings.max_artifacts,
+        max_artifact_bytes=settings.max_artifact_bytes,
+        max_chart_rows=settings.max_chart_rows,
     )
-    executor.purge()  # a crash may have left a previous run's files or processes behind
-    one_at_a_time = anyio.Lock()
+    executors = [
+        SubprocessExecutor(
+            limits,
+            run_as=(
+                resolve_account(f"{settings.run_as_user}-{slot}") if settings.run_as_user else None
+            ),
+        )
+        for slot in range(1, settings.slots + 1)
+    ]
+    for executor in executors:
+        executor.purge()  # a crash may have left a previous run's files or processes behind
+    _clear_scratch()
+    free = list(executors)
+    slots = anyio.Semaphore(len(executors))
     expected = f"Bearer {settings.token.get_secret_value()}".encode()
 
     async def health(_: Request) -> JSONResponse:
@@ -109,8 +122,10 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
         except (KeyError, ValueError, TypeError, ValidationError):
             return _error(400, "bad_request")
 
-        async with one_at_a_time:
-            staging = Path(await anyio.to_thread.run_sync(tempfile.mkdtemp))
+        async with slots:
+            executor = free.pop()
+            make_staging = functools.partial(tempfile.mkdtemp, prefix="bella-in-")
+            staging = Path(await anyio.to_thread.run_sync(make_staging))
             try:
                 datasets: dict[str, Path] = {}
                 for variable, field in fields.items():
@@ -122,10 +137,11 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
                         while chunk := await upload.read(1024 * 1024):
                             await out.write(chunk)
                     datasets[str(variable)] = path
-                # The code's account must be able to read the inputs, nothing else here.
-                await anyio.to_thread.run_sync(staging.chmod, 0o755)
+                # The code's account must be able to read the inputs; no other slot's can.
+                await anyio.to_thread.run_sync(_share_with, staging, executor.run_as)
                 result = await executor.execute(code, datasets, timeout_s)
             finally:
+                free.append(executor)
                 await anyio.to_thread.run_sync(
                     functools.partial(shutil.rmtree, staging, ignore_errors=True)
                 )
@@ -140,16 +156,47 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        await anyio.to_thread.run_sync(executor.prepare)  # the first run starts warm too
+        for executor in executors:  # the first runs start warm too
+            await anyio.to_thread.run_sync(executor.prepare)
         try:
             yield
         finally:
-            await anyio.to_thread.run_sync(executor.close)
+            for executor in executors:
+                await anyio.to_thread.run_sync(executor.close)
 
     return Starlette(
         routes=[Route("/health", health), Route("/v1/execute", execute, methods=["POST"])],
         lifespan=lifespan,
     )
+
+
+def _clear_scratch() -> None:
+    """Remove what a crashed server left in its scratch space (the accounts' own files are
+    already purged), before any run starts."""
+    for stale in Path(tempfile.gettempdir()).glob("bella-*"):
+        _reclaim(stale)
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+def _reclaim(path: Path) -> None:
+    """Take back ownership (CHOWN is the server's only file capability) so it can delete."""
+    if sys.platform == "win32":
+        return
+    with contextlib.suppress(OSError):
+        os.chown(path, 0, 0, follow_symlinks=False)
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o700)
+            for child in path.iterdir():
+                _reclaim(child)
+
+
+def _share_with(directory: Path, run_as: RunAs | None) -> None:
+    """Let the slot's account (through its private group) read ``directory``."""
+    if sys.platform == "win32" or run_as is None:
+        directory.chmod(0o755)  # local tests: one account
+        return
+    os.chown(directory, -1, run_as.gid)
+    directory.chmod(0o750)
 
 
 def _serialise(result: ExecutionResult) -> dict[str, Any]:

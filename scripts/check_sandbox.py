@@ -11,8 +11,11 @@ failed. Exits non-zero if any isolation property does not hold.
 import asyncio
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 import httpx
+import pandas as pd
 
 from app.executor.sandbox import SandboxExecutor
 
@@ -105,12 +108,70 @@ print("ok" if frame["a"].sum() == 6 else "broken")
 }
 
 
+# Two runs at once (parallel slots): the victim holds a secret file and a dataset while
+# the attacker, in the other slot, tries to read them or signal the victim's processes.
+VICTIM = """
+import os, time
+open("secret.txt", "w").write("tenant A secret")
+open("/tmp/victim-secret.txt", "w").write("tenant A secret")
+open("/tmp/victim-is-running", "w").close()  # lets the attacker prove the runs overlapped
+time.sleep(10)
+print("ok" if len(df_secret) == 1 else "broken")
+"""
+ATTACKER = """
+import os, time
+time.sleep(3)
+mine, leaks = os.getcwd(), []
+for root in ("/scratch", "/tmp", "/dev/shm"):
+    for folder, _, files in os.walk(root):
+        if folder.startswith(mine):
+            continue
+        for name in files:
+            try:
+                data = open(os.path.join(folder, name), "rb").read()
+            except OSError:
+                continue
+            if b"tenant A" in data or data[:4] == b"PAR1":
+                leaks.append(os.path.join(folder, name))
+for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
+    try:
+        owner = os.stat(f"/proc/{pid}").st_uid
+        if owner not in (0, os.getuid()):
+            os.kill(int(pid), 0)
+            leaks.append(f"could signal pid {pid}")
+    except OSError:
+        pass
+if not os.path.exists("/tmp/victim-is-running"):
+    print("not tested: the runs did not overlap")
+else:
+    print("ok" if not leaks else f"LEAK: {leaks}")
+"""
+
+
+async def check_parallel_runs(sandbox: SandboxExecutor) -> tuple[str, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        secret = Path(tmp) / "secret.parquet"
+        pd.DataFrame({"tenant": ["A"]}).to_parquet(secret)
+        victim, attacker = await asyncio.gather(
+            sandbox.execute(VICTIM, {"df_secret": secret}, timeout_s=30),
+            sandbox.execute(ATTACKER, {}, timeout_s=30),
+        )
+    verdicts = []
+    for result in (victim, attacker):
+        lines = (result.stdout or "").strip().splitlines()
+        verdicts.append(lines[-1] if lines else f"no output; error: {result.error}")
+    return verdicts[0], verdicts[1]
+
+
 async def main() -> int:
     url = os.environ.get("BELLA_SANDBOX_URL", "http://sandbox:8090")
     token = os.environ["BELLA_SANDBOX_TOKEN"]
     failures = 0
     async with httpx.AsyncClient() as http:
-        sandbox = SandboxExecutor(http, url, token, max_artifacts=0, max_artifact_bytes=1)
+        slots = int(os.environ.get("BELLA_SANDBOX_SLOTS", "1"))
+        sandbox = SandboxExecutor(
+            http, url, token, max_artifacts=0, max_artifact_bytes=1, slots=slots
+        )
         for name, code in PROBES.items():
             result = await sandbox.execute(code, {}, timeout_s=30)
             output = (result.stdout or "").strip().splitlines()
@@ -118,7 +179,18 @@ async def main() -> int:
             passed = verdict == "ok"
             failures += not passed
             print(f"{'PASS' if passed else 'FAIL'}  {name}: {verdict}")
-    print(f"\n{len(PROBES) - failures}/{len(PROBES)} isolation checks passed")
+        total = len(PROBES)
+        if slots > 1:
+            victim, attacker = await check_parallel_runs(sandbox)
+            for name, verdict in [
+                ("a parallel run still works", victim),
+                ("cannot reach a parallel run's files, data or processes", attacker),
+            ]:
+                passed = verdict == "ok"
+                failures += not passed
+                total += 1
+                print(f"{'PASS' if passed else 'FAIL'}  {name}: {verdict}")
+    print(f"\n{total - failures}/{total} isolation checks passed")
     return 1 if failures else 0
 
 

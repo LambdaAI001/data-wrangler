@@ -8,6 +8,7 @@ POSIX systems, output is capped, and the child gets an environment with no secre
 Phase 2 replaces this with a container sandbox behind the same CodeExecutor interface.
 """
 
+import contextlib
 import functools
 import json
 import os
@@ -25,6 +26,7 @@ import anyio
 import structlog
 
 from app.core.config import Settings
+from app.executor.accounts import PURGE_SCRIPT, RunAs, hand_over
 from app.executor.artifacts import is_acceptable
 from app.executor.base import ArtifactFile, ExecutionResult
 from app.executor.font_cache import FontCache
@@ -56,41 +58,6 @@ class ExecutorLimits:
             max_artifact_bytes=settings.executor_max_artifact_bytes,
             eager_load_max_bytes=settings.executor_eager_load_max_bytes,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class RunAs:
-    """An unprivileged OS account to run code as (POSIX only; used by the sandbox)."""
-
-    uid: int
-    gid: int
-
-
-# Runs as the code's account after every execution: kills every process that account
-# still has (including daemons the code forked) and deletes every file it left in the
-# shared temp directories, so nothing survives into the next tenant's run.
-_PURGE = """
-import os, shutil, signal, sys
-try:
-    os.kill(-1, signal.SIGKILL)  # every process of this uid except this one
-except ProcessLookupError:
-    pass
-for root in sys.argv[1:]:
-    try:
-        entries = list(os.scandir(root))
-    except OSError:
-        continue
-    for entry in entries:
-        try:
-            if entry.stat(follow_symlinks=False).st_uid != os.getuid():
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                shutil.rmtree(entry.path, ignore_errors=True)
-            else:
-                os.unlink(entry.path)
-        except OSError:
-            pass
-"""
 
 
 @dataclass(slots=True)
@@ -173,14 +140,12 @@ class SubprocessExecutor:
 
     def _start_runner(self) -> _Runner:
         workdir = Path(tempfile.mkdtemp(prefix="bella-exec-"))
-        if self._run_as is not None:
-            workdir.chmod(0o755)  # the server must still read results once it hands it over
         (workdir / "artifacts").mkdir()
         fonts = self._fonts.copy_into(workdir / ".matplotlib")
         log = (workdir / "process.log").open("wb")
         if self._run_as is not None:
             # Hand the directory over only after the server's own files exist.
-            _hand_over([*fonts, workdir / "artifacts", workdir], self._run_as)
+            hand_over([*fonts, workdir / "artifacts", workdir], self._run_as)
         process = subprocess.Popen(  # noqa: S603  (fixed argv, no shell)
             [self._python, "-I", str(_RUNNER)],
             cwd=workdir,
@@ -236,10 +201,20 @@ class SubprocessExecutor:
             output_truncated=report["output_truncated"],
         )
 
+    @property
+    def run_as(self) -> RunAs | None:
+        return self._run_as
+
     def _identity(self) -> dict[str, Any]:
         if self._run_as is None:
             return {}
-        return {"user": self._run_as.uid, "group": self._run_as.gid, "extra_groups": []}
+        # umask 027: what the code writes is never readable by other slots' accounts.
+        return {
+            "user": self._run_as.uid,
+            "group": self._run_as.gid,
+            "extra_groups": [],
+            "umask": 0o027,
+        }
 
     def purge(self) -> None:
         """Kill every process and delete every file of the code's account (no-op without
@@ -251,7 +226,7 @@ class SubprocessExecutor:
         roots = sorted({*shared, tempfile.gettempdir()})
         try:
             subprocess.run(  # noqa: S603
-                [self._python, "-I", "-c", _PURGE, *roots],
+                [self._python, "-I", "-c", PURGE_SCRIPT, *roots],
                 env={"PATH": os.environ.get("PATH", "")},
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -263,8 +238,11 @@ class SubprocessExecutor:
             logger.error("executor_purge_timed_out")
         # The account can empty its run directories but not remove them from the shared
         # temp directory; the server removes what is left (crashes, the spare).
+        # Only this account's: other slots may be running in theirs.
         for leftover in Path(tempfile.gettempdir()).glob("bella-exec-*"):
-            shutil.rmtree(leftover, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                if leftover.stat().st_uid == self._run_as.uid:
+                    shutil.rmtree(leftover, ignore_errors=True)
 
     def _collect_artifacts(
         self, directory: Path, items: list[dict[str, str]]
@@ -323,10 +301,3 @@ def _stop(runner: _Runner) -> None:
     if runner.process.stdin is not None:
         runner.process.stdin.close()
     runner.log.close()
-
-
-def _hand_over(paths: list[Path], run_as: RunAs) -> None:
-    if sys.platform == "win32":
-        raise RuntimeError("Running code as another user is only supported on POSIX systems.")
-    for path in paths:
-        os.chown(path, run_as.uid, run_as.gid)

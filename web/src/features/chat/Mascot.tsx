@@ -38,19 +38,34 @@ function MascotPicture({ image, size, className, alt = "", priority = false }: P
 /** Bella's in-app avatar: her face in a soft brand-tinted circle. */
 const AVATAR_SIZES = { sm: ["size-7", 28], md: ["size-9", 36] } as const;
 
-export function BellaAvatar({ className, size = "md" }: { className?: string; size?: "sm" | "md" }) {
+interface BellaAvatarProps {
+  className?: string;
+  size?: "sm" | "md";
+  /** Bella is working on an answer: the avatar breathes and pulses. */
+  working?: boolean;
+}
+
+export function BellaAvatar({ className, size = "md", working = false }: BellaAvatarProps) {
   const [sizeClass, px] = AVATAR_SIZES[size];
+  const reduce = useReducedMotion();
+  const animate = working && !reduce;
   return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-brand/10 ring-1 ring-brand/20",
-        sizeClass,
-        className,
-      )}
+    <motion.span
+      className={cn("relative inline-flex shrink-0", className)}
+      animate={animate ? { y: [0, -2, 0] } : { y: 0 }}
+      transition={animate ? { duration: 1.6, repeat: Infinity, ease: "easeInOut" } : { duration: 0.2 }}
       aria-hidden="true"
     >
-      <MascotPicture image={bellaFace} size={px} className="size-full" />
-    </span>
+      {working && <span className="absolute inset-0 rounded-full bg-brand/25 motion-safe:animate-ping" />}
+      <span
+        className={cn(
+          "relative flex items-center justify-center overflow-hidden rounded-full bg-brand/10 ring-1 ring-brand/20",
+          sizeClass,
+        )}
+      >
+        <MascotPicture image={bellaFace} size={px} className="size-full" />
+      </span>
+    </motion.span>
   );
 }
 
@@ -73,19 +88,15 @@ export function BellaIllustration({ className, size = 120 }: { className?: strin
   return <MascotPicture image={bellaFace} size={size} className={className} />;
 }
 
-/** Thinking indicator: Bella's avatar breathing beside a shimmering status line. */
-export function ThinkingIndicator({ label }: { label: string }) {
+/**
+ * Thinking indicator: a shimmering status line. Inside an answer the turn's own avatar
+ * shows Bella working; pass ``withAvatar`` only where no avatar is shown already.
+ */
+export function ThinkingIndicator({ label, withAvatar = false }: { label: string; withAvatar?: boolean }) {
   const reduce = useReducedMotion();
   return (
-    <div className="flex items-center gap-3 text-sm text-muted-foreground">
-      <motion.span
-        className="relative inline-flex"
-        animate={reduce ? undefined : { y: [0, -2, 0] }}
-        transition={reduce ? undefined : { duration: 1.6, repeat: Infinity, ease: "easeInOut" }}
-      >
-        <span className="absolute inset-0 rounded-full bg-brand/25 motion-safe:animate-ping" />
-        <BellaAvatar size="sm" />
-      </motion.span>
+    <div className="flex min-h-9 items-center gap-3 text-sm text-muted-foreground">
+      {withAvatar && <BellaAvatar working />}
       {reduce ? <span>{label}…</span> : <Shimmer as="span">{`${label}…`}</Shimmer>}
     </div>
   );

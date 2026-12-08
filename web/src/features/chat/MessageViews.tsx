@@ -136,7 +136,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
   return (
     <PrivacyProvider summary={props.privacy} conversationId={conversationId} messageId={props.messageId ?? null}>
       <Message from="assistant" className="max-w-full flex-row items-start gap-3">
-        <BellaAvatar className="mt-0.5" />
+        <BellaAvatar className="mt-0.5" working={live} />
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <span className="sr-only">Bella said:</span>
           <StepTimeline

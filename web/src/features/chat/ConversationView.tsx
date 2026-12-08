@@ -236,9 +236,7 @@ export function ConversationView({ id, initialQuestion, onInitialQuestionSent }:
             )}
             {live && <LiveTurnView turn={live} conversationId={id} datasets={datasets.data ?? []} />}
             {awaiting && (
-              <div className="pl-12">
-                <ThinkingIndicator label="Bella is still writing this answer" />
-              </div>
+              <ThinkingIndicator withAvatar label="Bella is still writing this answer" />
             )}
           </ConversationContent>
           <ConversationScrollButton aria-label="Jump to the latest message" className="bottom-3 shadow-md" />

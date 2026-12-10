@@ -83,7 +83,10 @@ class LLMSettings(BaseSettings):
 
     # Generation (translated per provider: Gemini calls max_tokens max_output_tokens)
     llm_temperature: float = Field(default=0.1, ge=0, le=2)
-    llm_max_tokens: int = Field(default=4096, ge=1)
+    llm_max_tokens: int = Field(default=8192, ge=1)
+    """Output per model call. Thinking models count their reasoning in it, so leave room:
+    an answer cut off by it is asked for once more with twice the room (see
+    AgentService._run). Only what is generated is billed."""
     llm_timeout_s: float = Field(default=120.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)
 

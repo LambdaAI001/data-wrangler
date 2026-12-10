@@ -183,5 +183,18 @@ MAX_STEPS_ANSWER = (
     "answer. Try asking a narrower question."
 )
 
+CUT_OFF_PROMPT = (
+    "Your last reply was cut off by the output limit before it was finished. Write the "
+    "complete answer again, from the results above: lead with the answer, keep it concise, "
+    "and run more code only if something essential is missing."
+)
+
+# Added to an answer the model could not finish within the output limit, even when asked
+# again: the user must not take a fragment for the whole answer.
+CUT_OFF_NOTE = (
+    "\n\n*This answer was cut off before it was finished. Ask again, or ask for part of "
+    "it, for the rest.*"
+)
+
 # Shown to the user (not the model) when an interrupted answer carries on elsewhere.
 RESUMED_NOTE = "The answer was interrupted; picking up where it stopped."

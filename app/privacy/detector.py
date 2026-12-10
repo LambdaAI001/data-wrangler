@@ -55,6 +55,21 @@ class PiiDetector:
         return resolve_overlaps([s for s in spans if s is not None and s.end > s.start])
 
 
+_UNUSED_SPACY_LABELS = frozenset(
+    {
+        "CARDINAL",
+        "EVENT",
+        "LANGUAGE",
+        "LAW",
+        "MONEY",
+        "ORDINAL",
+        "PERCENT",
+        "PRODUCT",
+        "QUANTITY",
+        "WORK_OF_ART",
+    }
+)
+
 # Recognizers that find entities with a language model rather than a pattern.
 NAME_RECOGNIZERS = frozenset({"SpacyRecognizer", names.NAME})
 
@@ -132,6 +147,8 @@ def build_detector(
         nlp_configuration={
             "nlp_engine_name": "spacy",
             "models": [{"lang_code": "en", "model_name": spacy_model}],
+            # spaCy labels no recognizer uses: unignored, each match logs a warning.
+            "ner_model_configuration": {"labels_to_ignore": list(_UNUSED_SPACY_LABELS)},
         }
     ).create_engine()
     registry = RecognizerRegistry(supported_languages=["en"])

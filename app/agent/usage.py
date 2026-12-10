@@ -91,3 +91,25 @@ class TokenUsage:
 
 def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def add_usage(first: Any, second: Any) -> dict[str, Any]:
+    """Two usage mappings (Haystack's ``token_usage``) summed key by key, nested ones too;
+    numbers add, anything else keeps the latest value."""
+    total: dict[str, Any] = dict(first) if isinstance(first, Mapping) else {}
+    if not isinstance(second, Mapping):
+        return total
+    for key, value in second.items():
+        earlier = total.get(key)
+        if isinstance(value, Mapping):
+            total[key] = add_usage(earlier, value)
+        elif (
+            isinstance(value, int | float)
+            and not isinstance(value, bool)
+            and isinstance(earlier, int | float)
+            and not isinstance(earlier, bool)
+        ):
+            total[key] = earlier + value
+        else:
+            total[key] = value
+    return total

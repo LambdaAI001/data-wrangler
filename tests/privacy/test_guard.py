@@ -114,3 +114,18 @@ async def test_system_prompt_is_not_masked() -> None:
     await guard.run_async(messages=[system, ChatMessage.from_user("Hello")])
 
     assert model.calls[0][0].text == system.text
+
+
+async def test_masking_keeps_earlier_messages_byte_identical_for_prompt_caching() -> None:
+    # Prompt caches match on an exact prefix: as the conversation grows step by step, what
+    # the model was sent before must be sent again unchanged, placeholders included.
+    model = ScriptedChatGenerator([answer("one"), answer("two")])
+    guard = PrivacyGuard(cast(ChatGenerator, model), PrivacyVault(FakeDetector()))
+    conversation = _conversation()
+    grown = [*conversation, ChatMessage.from_user("And Peter Otieno (+254 798 111 222)?")]
+
+    await guard.run_async(messages=conversation)
+    await guard.run_async(messages=grown)
+
+    first, second = model.calls
+    assert second[: len(first)] == first

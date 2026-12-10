@@ -46,14 +46,19 @@ export function SourcesRow({ datasets }: { datasets: readonly SourceDataset[] })
 export function RelatedQuestions({
   questions,
   onAsk,
+  title = "Related",
+  label = "Related questions",
 }: {
   questions: readonly string[];
   onAsk: (question: string) => void;
+  /** The heading; replies to a clarifying question use "Choose one". */
+  title?: string;
+  label?: string;
 }) {
   if (questions.length === 0) return null;
   return (
-    <section aria-label="Related questions" className="mt-1">
-      <h3 className="mb-1 text-sm font-semibold">Related</h3>
+    <section aria-label={label} className="mt-1">
+      <h3 className="mb-1 text-sm font-semibold">{title}</h3>
       <ul className="m-0 list-none divide-y border-y p-0">
         {questions.map((question) => (
           <li key={question}>

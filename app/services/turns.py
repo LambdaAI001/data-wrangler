@@ -41,6 +41,7 @@ from app.services.artifacts import ArtifactService
 from app.services.audit import AuditLog
 from app.services.conversations import Turn
 from app.services.follow_up_step import FollowUpStep
+from app.services.turn_checkpoints import TurnCheckpoints, discard_checkpoint
 from app.services.turn_loader import TurnLoader
 from app.services.turn_stop import StopCheck, answer_unless_stopped
 from app.services.usage import estimate_cost
@@ -146,6 +147,11 @@ class TurnRunner:
 
         outcome: AgentOutcome | None = None
         error: tuple[str, str] | None = None
+        checkpoints = (
+            TurnCheckpoints(self._session_factory, turn.workspace_id, turn.user_message_id)
+            if self._settings.agent_resume
+            else None
+        )
         try:
             limit = (
                 self._settings.agent_deep_run_timeout_s
@@ -162,6 +168,8 @@ class TurnRunner:
                     emit=emit,
                     mode=mode,
                     glossary=turn.glossary,
+                    cache_scope=str(turn.conversation_id),
+                    checkpoints=checkpoints,
                 )
 
             with anyio.fail_after(limit):
@@ -176,8 +184,12 @@ class TurnRunner:
             logger.warning("agent_run_timed_out")
             error = _TIMEOUT
         except anyio.get_cancelled_exc_class():
-            with anyio.CancelScope(shield=True):
-                await self._save(turn, None, _INTERRUPTED)
+            # The worker is stopping or lost the job. With checkpoints the job is retried
+            # (released at shutdown, or requeued once its lease expires) and the answer
+            # resumes; out of attempts, the abandoned handler saves it as interrupted.
+            if checkpoints is None:
+                with anyio.CancelScope(shield=True):
+                    await self._save(turn, None, _INTERRUPTED)
             raise
         except Exception:
             logger.exception("agent_run_failed")
@@ -198,9 +210,12 @@ class TurnRunner:
                     "completion_tokens": outcome.completion_tokens,
                     "latency_ms": outcome.latency_ms,
                     "cost_usd": _cost(self._settings, outcome),
+                    "unsupported_figures": outcome.figures.unsupported,
+                    "clarification": outcome.clarification,
                 },
             )
-            if self._follow_ups is not None:
+            # A question's options are the next steps: no suggestions on top.
+            if self._follow_ups is not None and outcome.clarification is None:
                 await self._follow_ups.run(turn, outcome, message_id, send)
         else:
             if draft_open:
@@ -225,21 +240,23 @@ class TurnRunner:
             prompt_tokens=outcome.prompt_tokens if outcome else None,
             completion_tokens=outcome.completion_tokens if outcome else None,
             latency_ms=outcome.latency_ms if outcome else None,
-            cost_usd=(
-                estimate_cost(
-                    self._settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens
-                )
-                if outcome
-                else None
-            ),
+            cached_prompt_tokens=outcome.usage.cached_prompt_tokens if outcome else None,
+            cache_write_tokens=outcome.usage.cache_write_tokens if outcome else None,
+            cost_usd=estimate_cost(self._settings, outcome.model, outcome.usage)
+            if outcome
+            else None,
             error_message=error[1] if error else None,
             privacy=outcome.privacy.summary if outcome and outcome.privacy else None,
             analysis=outcome.analysis if outcome else None,
+            figures=outcome.figures.to_record() if outcome else None,
+            clarification=outcome.clarification if outcome else None,
         )
         try:
             async with self._session_factory() as session:
                 ConversationRepository(session).add_message(message)
                 await session.flush()
+                # Answered (or failed for good): nothing left to resume.
+                await discard_checkpoint(session, turn.user_message_id)
                 if outcome is not None:
                     await ArtifactRepository(session).link_to_message(
                         turn.workspace_id, outcome.artifact_ids, message.id
@@ -276,6 +293,13 @@ class TurnRunner:
         TURN_DURATION.record(outcome.latency_ms / 1000, {"model": outcome.model})
         LLM_TOKENS.add(outcome.prompt_tokens, {"model": outcome.model, "type": "prompt"})
         LLM_TOKENS.add(outcome.completion_tokens, {"model": outcome.model, "type": "completion"})
+        # Parts of the prompt count above; these show how much of it the cache served.
+        LLM_TOKENS.add(
+            outcome.usage.cached_prompt_tokens, {"model": outcome.model, "type": "cached_prompt"}
+        )
+        LLM_TOKENS.add(
+            outcome.usage.cache_write_tokens, {"model": outcome.model, "type": "cache_write"}
+        )
         cost = _cost(self._settings, outcome)
         if cost is not None:
             LLM_COST.add(cost, {"model": outcome.model})
@@ -288,6 +312,8 @@ class TurnRunner:
                 "bella.tool_calls": len(outcome.tool_calls),
                 "gen_ai.usage.input_tokens": outcome.prompt_tokens,
                 "gen_ai.usage.output_tokens": outcome.completion_tokens,
+                "gen_ai.usage.cache_read.input_tokens": outcome.usage.cached_prompt_tokens,
+                "gen_ai.usage.cache_creation.input_tokens": outcome.usage.cache_write_tokens,
             }
         )
 
@@ -330,5 +356,5 @@ class TurnRunner:
 
 
 def _cost(settings: Settings, outcome: AgentOutcome) -> float | None:
-    cost = estimate_cost(settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens)
+    cost = estimate_cost(settings, outcome.model, outcome.usage)
     return None if cost is None else float(cost)

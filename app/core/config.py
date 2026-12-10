@@ -78,6 +78,9 @@ class Settings(LLMSettings):
     executor_max_artifacts: int = Field(default=5, ge=0)
     executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
     executor_eager_load_max_bytes: int = Field(default=200 * 1024 * 1024, ge=0)
+    # One Python process per answer, so variables persist from run to run. Off: every run
+    # starts afresh (slower, and the model must recompute what it already had).
+    executor_sessions: bool = True
     """Datasets whose Parquet file is larger are not preloaded; the agent queries them
     with sql() instead (DuckDB, without loading the whole table into memory)."""
 
@@ -94,6 +97,8 @@ class Settings(LLMSettings):
     sandbox_token: SecretStr | None = None
     # Executions the sandbox runs at once; each worker queues the rest before sending.
     sandbox_slots: int = Field(default=1, ge=1)
+    # How long to wait for a free sandbox session before running statelessly instead.
+    sandbox_session_wait_s: float = Field(default=5.0, ge=0)
 
     # Background workers
     worker_concurrency: int = Field(default=4, ge=1)
@@ -146,11 +151,31 @@ class Settings(LLMSettings):
     agent_deep_max_steps: int = Field(default=40, ge=1)
     """Deep analysis: more room to plan, work and revise."""
     agent_deep_run_timeout_s: float = Field(default=1500.0, gt=0)
+    agent_context_high_tokens: int = Field(default=60_000, ge=0)
+    """Past this estimated prompt size, an answer's oldest tool outputs are shortened (down
+    to ``agent_context_low_tokens``); 0 turns the budget off. See app.agent.budget."""
+    agent_context_low_tokens: int = Field(default=36_000, ge=1)
+    agent_figure_check: Literal["enforce", "record", "off"] = "enforce"
+    """"No number without code": ``enforce`` sends an answer back once when a figure in it
+    appears in no output, question or conversation; ``record`` only records such figures."""
+
+    agent_resume: bool = True
+    """Checkpoint answers after every step, so one whose worker stops (a deploy, a crash)
+    is finished by another worker instead of lost. See app.agent.checkpoint."""
+
+    @property
+    def turn_attempts(self) -> int:
+        """Attempts a turn gets: a resumed answer is a second attempt."""
+        return 2 if self.agent_resume else 1
 
     @property
     def longest_turn_s(self) -> float:
-        """The longest a turn may run (deep analysis included)."""
-        return max(self.agent_run_timeout_s, self.agent_deep_run_timeout_s)
+        """The longest a turn may take from question to answer (deep analysis included):
+        every attempt, plus the lease that must expire before a crashed one is retried."""
+        attempt = max(self.agent_run_timeout_s, self.agent_deep_run_timeout_s)
+        if self.turn_attempts == 1:
+            return attempt
+        return self.turn_attempts * attempt + self.job_lease_s
 
     privacy_enabled: bool = True
     """Mask personal data (Presidio) in everything sent to the language model."""
@@ -170,6 +195,14 @@ class Settings(LLMSettings):
     turn_queue_timeout_s: float = Field(default=300.0, gt=0)
     """How long a streaming client waits for a worker to start its turn."""
     turn_events_retention_s: int = Field(default=3600, gt=0)
+
+    @model_validator(mode="after")
+    def _context_budget_is_a_range(self) -> "Settings":
+        if self.agent_context_high_tokens and (
+            self.agent_context_low_tokens >= self.agent_context_high_tokens
+        ):
+            raise ValueError("BELLA_AGENT_CONTEXT_LOW_TOKENS must be below _HIGH_TOKENS.")
+        return self
 
     @model_validator(mode="after")
     def _sandbox_needs_token(self) -> "Settings":

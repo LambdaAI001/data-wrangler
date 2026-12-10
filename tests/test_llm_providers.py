@@ -15,8 +15,13 @@ from haystack_integrations.components.generators.google_genai import GoogleGenAI
 from haystack_integrations.components.generators.nvidia import NvidiaChatGenerator
 from pydantic import ValidationError
 
-from app.agent.llm import ProviderAdapter, build_chat_generator, build_follow_ups_generator
-from app.agent.llm.adapter import translate
+from app.agent.llm import (
+    ProviderAdapter,
+    build_chat_generator,
+    build_follow_ups_generator,
+    build_review_generator,
+)
+from app.agent.llm.adapter import CACHE_KEY, PromptCaching, cache_key, translate
 from app.core.config import Environment, Settings
 from app.core.llm_settings import Provider
 
@@ -122,6 +127,31 @@ def test_follow_ups_use_the_main_generator_unless_configured() -> None:
     assert (generator.provider, generator.model) == (Provider.GEMINI, "fast")
 
 
+def test_the_reviewer_is_the_deep_model_unless_configured() -> None:
+    assert build_review_generator(_settings(nvidia_api_key="n")) is None
+    # Another model on the same provider needs no other settings.
+    same_provider = _settings(nvidia_api_key="n", llm_review_model="reviewer")
+    generator = build_review_generator(same_provider)
+    assert isinstance(generator, ProviderAdapter)
+    assert (generator.provider, generator.model) == (Provider.NVIDIA, "reviewer")
+    # The default follows the deep job, not the main one.
+    deep = _settings(
+        nvidia_api_key="n",
+        anthropic_api_key="a",
+        llm_deep_provider="anthropic",
+        llm_deep_model="deep",
+    )
+    assert deep.review_job == (Provider.ANTHROPIC, "deep")
+    assert build_review_generator(deep) is None
+
+
+def test_a_reviewer_on_another_provider_needs_its_model_and_key() -> None:
+    with pytest.raises(ValidationError, match="BELLA_LLM_REVIEW_MODEL"):
+        _settings(nvidia_api_key="n", gemini_api_key="g", llm_review_provider="gemini")
+    with pytest.raises(ValidationError, match="BELLA_LLM_REVIEW_PROVIDER=gemini needs"):
+        _settings(nvidia_api_key="n", llm_review_provider="gemini", llm_review_model="r")
+
+
 def test_generation_settings_are_translated_per_provider() -> None:
     neutral = {"temperature": 0.1, "max_tokens": 4096}
     assert translate(Provider.GEMINI, neutral) == {"temperature": 0.1, "max_output_tokens": 4096}
@@ -133,9 +163,53 @@ def test_generation_settings_are_translated_per_provider() -> None:
         "temperature": 0.1,
         "max_completion_tokens": 4096,
     }
-    assert translate(Provider.ANTHROPIC, neutral) == neutral
+    # The Anthropic Messages API no longer takes sampling parameters (a 400 if sent).
+    assert translate(Provider.ANTHROPIC, neutral) == {"max_tokens": 4096}
     assert translate(Provider.NVIDIA, neutral) == neutral
     assert translate(Provider.GEMINI, None) is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        (Provider.ANTHROPIC, {"cache_control": {"type": "ephemeral"}}),
+        (Provider.OPENAI, {"prompt_cache_key": "bella-k"}),
+        (Provider.AZURE_OPENAI, {"prompt_cache_key": "bella-k"}),
+        (Provider.GEMINI, {}),  # implicit caching: nothing to send
+        (Provider.NVIDIA, {}),  # no documented caching
+    ],
+)
+def test_the_cache_key_becomes_each_providers_own_caching_parameter(
+    provider: Provider, expected: dict[str, Any]
+) -> None:
+    translated = translate(provider, {"max_tokens": 9, CACHE_KEY: "bella-k"})
+
+    assert translated is not None
+    assert {k: v for k, v in translated.items() if "max" not in k} == expected
+
+
+def test_anthropic_cache_lifetime_is_configurable() -> None:
+    hour = PromptCaching(anthropic_ttl="1h")
+
+    translated = translate(Provider.ANTHROPIC, {CACHE_KEY: "k"}, hour)
+
+    assert translated == {"cache_control": {"type": "ephemeral", "ttl": "1h"}}
+
+
+@pytest.mark.parametrize("provider", list(Provider))
+def test_no_caching_parameter_without_a_key_or_when_disabled(provider: Provider) -> None:
+    plain = translate(provider, {"max_tokens": 9})
+    off = translate(provider, {"max_tokens": 9, CACHE_KEY: "k"}, PromptCaching(enabled=False))
+    assert off == plain
+
+
+def test_cache_keys_are_stable_opaque_and_short() -> None:
+    conversation = "6f1c2c1e-6f1c-4c1e-9f1c-2c1e6f1c2c1e"
+
+    assert cache_key(conversation) == cache_key(conversation)
+    assert cache_key(conversation) != cache_key("another")
+    assert conversation not in cache_key(conversation)
+    assert len(cache_key(conversation)) <= 64
 
 
 @component

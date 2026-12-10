@@ -5,6 +5,7 @@ from typing import Any, cast
 
 import pytest
 from haystack.components.generators.chat.types import ChatGenerator
+from haystack.dataclasses import ChatMessage
 
 from app.core.config import ModelPrice
 from app.db.models import WorkspaceRole
@@ -38,6 +39,39 @@ async def test_answers_record_their_estimated_cost(live: LiveApp) -> None:
     # 30 prompt tokens at $2/M plus 12 completion tokens at $6/M.
     assert final["cost_usd"] == pytest.approx(0.000132)
     assert detail["messages"][1]["cost_usd"] == "0.000132"
+
+
+async def test_cached_prompt_tokens_are_recorded_priced_and_reported(live: LiveApp) -> None:
+    cheap_cache = ModelPrice(
+        input_per_million=2.0, output_per_million=6.0, cached_input_per_million=0.2
+    )
+    live.settings = live.settings.model_copy(update={"llm_prices": {"test-model": cheap_cache}})
+    # An Anthropic-style report: 1,000 prompt tokens, 800 of them read from the cache.
+    cached = ChatMessage.from_assistant(
+        "Done.",
+        meta={
+            "model": "test-model",
+            "usage": {
+                "prompt_tokens": 1_000,
+                "completion_tokens": 10,
+                "cache_read_input_tokens": 800,
+            },
+        },
+    )
+    generator = cast(ChatGenerator, ScriptedChatGenerator([cached]))
+    async with live.client(generator, FakeExecutor()) as client:
+        conversation_id = (await client.post("/api/v1/conversations", json={})).json()["id"]
+        await client.post(
+            f"/api/v1/conversations/{conversation_id}/messages", json={"content": "Hi"}
+        )
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        report = (await client.get(f"/api/v1/workspaces/{live.workspace_id}/usage")).json()
+
+    message = detail["messages"][1]
+    assert (message["prompt_tokens"], message["cached_prompt_tokens"]) == (1_000, 800)
+    # 200 uncached at $2/M + 800 cached at $0.2/M + 10 completion at $6/M.
+    assert message["cost_usd"] == "0.000620"
+    assert report["total"]["cached_prompt_tokens"] == 800
 
 
 async def test_monthly_budget_stops_new_questions(live: LiveApp) -> None:

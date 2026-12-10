@@ -155,6 +155,7 @@ async def test_runs_in_a_temporary_working_directory(executor: SubprocessExecuto
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="rlimits are POSIX-only")
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS refuses RLIMIT_AS (see runner.py)")
 async def test_memory_limit_stops_large_allocations() -> None:
     small = SubprocessExecutor(
         ExecutorLimits(
@@ -176,3 +177,18 @@ def test_runner_is_standalone() -> None:
     source = (Path(__file__).parents[1] / "app" / "executor" / "runner.py").read_text()
     assert "from app" not in source
     assert "import app" not in source
+
+
+async def test_a_process_left_running_does_not_hold_the_run(executor: SubprocessExecutor) -> None:
+    # A child the code detaches inherits the runner's file descriptors; the run must still
+    # end when the code does, not when that child exits.
+    code = (
+        "import subprocess\n"
+        "subprocess.Popen(['sleep', '20'], start_new_session=True)\n"
+        "print('done')"
+    )
+    with anyio.fail_after(15):
+        result = await executor.execute(code, {}, timeout_s=10)
+
+    assert result.ok, result.error
+    assert result.stdout.strip() == "done"

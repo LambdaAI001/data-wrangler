@@ -94,10 +94,14 @@ class FollowUpStep:
             "prompt_tokens": func.coalesce(Message.prompt_tokens, 0) + usage.prompt_tokens,
             "completion_tokens": func.coalesce(Message.completion_tokens, 0)
             + usage.completion_tokens,
+            "cached_prompt_tokens": func.coalesce(Message.cached_prompt_tokens, 0)
+            + usage.cached_prompt_tokens,
+            "cache_write_tokens": func.coalesce(Message.cache_write_tokens, 0)
+            + usage.cache_write_tokens,
         }
         if result.questions:
             values["follow_ups"] = result.questions
-        cost = estimate_cost(self._settings, model, usage.prompt_tokens, usage.completion_tokens)
+        cost = estimate_cost(self._settings, model, usage)
         if cost is not None:
             values["cost_usd"] = func.coalesce(Message.cost_usd, Decimal(0)) + cost
         try:

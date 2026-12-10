@@ -240,6 +240,8 @@ export interface AnswerFooterProps {
   verified: boolean;
   /** False when the reply used no tool at all: shows "No data used" instead of "Not verified". */
   usedData?: boolean;
+  /** A clarifying question, not an answer: nothing to verify, so no badge. */
+  asking?: boolean;
   onOpenCode?: () => void;
   privacy: PrivacySummary | null;
   /** A deep analysis answer (shows a badge). */
@@ -256,7 +258,11 @@ export function AnswerFooter(props: AnswerFooterProps) {
   const usedData = props.usedData ?? true;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      {verified || usedData ? <VerifiedBadge verified={verified} onOpen={onOpenCode} /> : <NoDataBadge />}
+      {props.asking ? null : verified || usedData ? (
+        <VerifiedBadge verified={verified} onOpen={onOpenCode} />
+      ) : (
+        <NoDataBadge />
+      )}
       {deep && (
         <span className="inline-flex h-6 items-center gap-1 rounded-full bg-brand/10 px-2 text-xs font-medium text-brand">
           <BrainCircuitIcon className="size-3.5" aria-hidden="true" />

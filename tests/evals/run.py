@@ -1,6 +1,6 @@
 """Run the evaluation suite against the real LLM. Spends tokens.
 
-    uv run python -m tests.evals.run [--case ID ...] [--out DIR]
+    uv run python -m tests.evals.run [--case ID ...] [--suite smoke] [--out DIR]
     uv run python -m tests.evals.run --provider gemini --model gemini-3.8-flash --out evals/gemini
 
 Uses the real agent, ingestion and code executor, with in-memory storage: no database
@@ -35,7 +35,7 @@ from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
 from app.privacy.detector import PiiDetector, build_detector
 from app.services.ingestion import format_of, prepare_tables
 from app.services.usage import estimate_cost
-from tests.evals.cases import CASES
+from tests.evals.cases import CASES, SMOKE
 from tests.evals.model import EvalCase
 from tests.evals.scoring import score
 from tests.fakes import FakeStorage
@@ -58,6 +58,14 @@ class CaseResult:
     answer: str
     figures_outside_code: int | None = None
     """Figures in the answer found in none of its code or output (None: no answer)."""
+    cached_prompt_tokens: int = 0
+    """Part of ``prompt_tokens`` served from the provider's prompt cache."""
+    steps: int = 0
+    """Tool calls the agent made."""
+    failed_steps: int = 0
+    """Tool calls that failed (errors in the code, unknown datasets)."""
+    reprompted: bool = False
+    """Sent back once because the answer stated figures no output supports."""
 
 
 def eval_settings(env_file: str | None = None, **overrides: Any) -> Settings:
@@ -135,7 +143,13 @@ async def run_case(
         # The same limit the app puts on a turn: a stuck answer fails, never blocks the run.
         with anyio.fail_after(settings.agent_run_timeout_s):
             outcome = await agent.answer(
-                case.question, history=[], datasets=datasets, record_artifact=record, emit=emit
+                case.question,
+                history=[],
+                datasets=datasets,
+                record_artifact=record,
+                emit=emit,
+                # As in production: the steps of one answer share a cached prefix.
+                cache_scope=f"eval-{case.id}-{uuid.uuid4()}",
             )
     except AgentUnavailableError as exc:
         problem = f"LLM unavailable: {exc.message}"
@@ -162,7 +176,7 @@ async def run_case(
         charts=len(charts),
         chart_types=[c.content_type for c in charts],
     )
-    cost = estimate_cost(settings, outcome.model, outcome.prompt_tokens, outcome.completion_tokens)
+    cost = estimate_cost(settings, outcome.model, outcome.usage)
     return CaseResult(
         id=case.id,
         level=case.level,
@@ -176,6 +190,10 @@ async def run_case(
         model=outcome.model,
         answer=outcome.answer,
         figures_outside_code=outcome.figures_outside_code,
+        cached_prompt_tokens=outcome.usage.cached_prompt_tokens,
+        steps=len(outcome.tool_calls),
+        failed_steps=sum(1 for call in outcome.tool_calls if call.get("is_error")),
+        reprompted=outcome.reprompted,
     )
 
 
@@ -202,6 +220,32 @@ def outside_code_summary(counts: list[int | None]) -> str:
     )
 
 
+def cache_hit_rate(results: list[CaseResult]) -> float | None:
+    """Share of prompt tokens served from cache (None: no tokens)."""
+    prompted = sum(r.prompt_tokens for r in results)
+    return sum(r.cached_prompt_tokens for r in results) / prompted if prompted else None
+
+
+def efficiency_summary(results: list[CaseResult]) -> list[str]:
+    """Lines on what the answers cost: cache use, steps, send-backs and money."""
+    answered = [r for r in results if r.model is not None]
+    if not answered:
+        return []
+    rate = cache_hit_rate(answered)
+    costs = [r.cost_usd for r in answered if r.cost_usd is not None]
+    steps = [r.steps for r in answered]
+    return [
+        "Prompt cache: "
+        + (f"{rate:.0%} of prompt tokens served from cache." if rate is not None else "no tokens."),
+        f"Steps: median {statistics.median(steps):g}, {sum(r.failed_steps for r in answered)} "
+        f"failed in all; {sum(r.reprompted for r in answered)} answers sent back for unsourced "
+        "figures.",
+        f"Cost: ${sum(costs):.4f} for {len(costs)} priced answers."
+        if costs
+        else "Cost: unpriced (set BELLA_LLM_PRICES).",
+    ]
+
+
 def markdown(results: list[CaseResult], pass_rate: float, threshold: float, job: str = "") -> str:
     verdict = "PASSED" if pass_rate >= threshold else "FAILED"
     levels = ", ".join(
@@ -212,21 +256,26 @@ def markdown(results: list[CaseResult], pass_rate: float, threshold: float, job:
         "",
         f"By level: {levels}.",
         "",
-        "| Case | Level | Result | Problems | Latency | Tokens (in/out) | Outside code |",
-        "|---|---|---|---|---|---|---|",
+        "| Case | Level | Result | Problems | Latency | Tokens (in/out) | Cached | Steps "
+        "| Outside code |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         problems = "; ".join(r.problems) or ""
         mark = "pass" if r.passed else "**fail**"
         tokens = f"{r.prompt_tokens}/{r.completion_tokens}"
         outside = "-" if r.figures_outside_code is None else str(r.figures_outside_code)
+        cached = f"{r.cached_prompt_tokens / r.prompt_tokens:.0%}" if r.prompt_tokens else "-"
+        steps = f"{r.steps}" + (f" ({r.failed_steps} failed)" if r.failed_steps else "")
         lines.append(
-            f"| {r.id} | {r.level} | {mark} | {problems} | {r.latency_s}s | {tokens} | {outside} |"
+            f"| {r.id} | {r.level} | {mark} | {problems} | {r.latency_s}s | {tokens} "
+            f"| {cached} | {steps} | {outside} |"
         )
     total_in = sum(r.prompt_tokens for r in results)
     total_out = sum(r.completion_tokens for r in results)
     lines += ["", f"Total tokens: {total_in} in / {total_out} out."]
     lines.append(outside_code_summary([r.figures_outside_code for r in results]))
+    lines += efficiency_summary(results)
     return "\n".join(lines) + "\n"
 
 
@@ -246,6 +295,12 @@ def write_reports(out: Path, report: dict[str, Any], summary: str) -> None:
 async def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", action="append", help="run only these case ids")
+    parser.add_argument(
+        "--suite",
+        choices=("all", "smoke"),
+        default="all",
+        help="smoke: a few cases covering each kind of work, for pull requests",
+    )
     parser.add_argument("--out", default="evals-report")
     parser.add_argument("--min-pass-rate", type=float, default=0.8)
     parser.add_argument("--concurrency", type=int, default=2)
@@ -267,7 +322,8 @@ async def main(argv: list[str]) -> int:
         )
         print(f"{missing} not set; evals need the real model.", file=sys.stderr)
         return 2
-    cases = [c for c in CASES if not args.case or c.id in args.case]
+    suite = CASES if args.suite == "all" else tuple(c for c in CASES if c.id in SMOKE)
+    cases = [c for c in suite if not args.case or c.id in args.case]
     limit = asyncio.Semaphore(args.concurrency)
     detector = await anyio.to_thread.run_sync(
         build_detector, settings.privacy_spacy_model, settings.privacy_score_threshold
@@ -291,7 +347,9 @@ async def main(argv: list[str]) -> int:
     report: dict[str, Any] = {
         "provider": settings.llm_provider.value,
         "model": settings.llm_model,
+        "suite": args.suite,
         "pass_rate": pass_rate,
+        "cache_hit_rate": cache_hit_rate(list(results)),
         "by_level": by_level(list(results)),
         "threshold": args.min_pass_rate,
         "results": [asdict(r) for r in results],

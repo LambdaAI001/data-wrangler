@@ -8,6 +8,7 @@ from haystack.components.generators.chat.types import ChatGenerator
 
 from app.agent.deep import _trace, parse_plan, parse_review, with_plan
 from app.agent.events import AgentEvent, PlanEvent, ReviewEvent
+from app.agent.llm.adapter import CACHE_KEY, cache_key
 from app.agent.service import AgentOutcome, AgentService
 from app.core.config import Settings
 from app.db.models import Artifact
@@ -75,8 +76,11 @@ def test_the_agent_receives_the_plan_with_the_question() -> None:
 
 
 class DeepRun:
-    def __init__(self, settings: Settings, replies: list[Any]) -> None:
+    def __init__(
+        self, settings: Settings, replies: list[Any], reviews: list[Any] | None = None
+    ) -> None:
         self.generator = ScriptedChatGenerator(replies)
+        self.reviewer = ScriptedChatGenerator(reviews) if reviews is not None else None
         storage = FakeStorage()
         storage.objects["balance.parquet"] = b"PAR1"
         self.events: list[AgentEvent] = []
@@ -87,9 +91,10 @@ class DeepRun:
                 ExecutionResult(stdout="2.58\n"), ExecutionResult(stdout="2.58 [2.45, 2.70]\n")
             ),
             storage,
+            review_generator=cast(ChatGenerator, self.reviewer) if self.reviewer else None,
         )
 
-    async def ask(self) -> AgentOutcome:
+    async def ask(self, cache_scope: str | None = None) -> AgentOutcome:
         async def record(file: ArtifactFile) -> Artifact:
             return Artifact(id=uuid.uuid4(), filename=file.filename, content_type=file.content_type)
 
@@ -103,6 +108,7 @@ class DeepRun:
             record_artifact=record,
             emit=emit,
             mode="deep",
+            cache_scope=cache_scope,
         )
 
 
@@ -125,7 +131,13 @@ async def test_deep_turn_plans_reviews_and_revises(settings: Settings) -> None:
     assert outcome.analysis == {
         "mode": "deep",
         "plan": ["Check for duplicate ids", "Fit a regression with region controls", "Report a CI"],
-        "review": {"ok": False, "issues": ["Give a confidence interval"], "revised": True},
+        "review": {
+            "ok": False,
+            "issues": ["Give a confidence interval"],
+            "revised": True,
+            "findings": [],
+            "reviewer": "test-model",
+        },
     }
     plans = [e for e in run.events if isinstance(e, PlanEvent)]
     reviews = [e for e in run.events if isinstance(e, ReviewEvent)]
@@ -144,7 +156,7 @@ async def test_a_sound_draft_is_kept(settings: Settings) -> None:
         [
             answer(PLAN),
             tool_call("run_python", code="print(2.58)"),
-            answer("Each 1,000 of spend adds 2.58 (95% CI 2.45 to 2.70)."),
+            answer("Each 1,000 of spend adds 2.58."),
             answer('{"ok": true, "issues": []}'),
         ],
     )
@@ -152,5 +164,106 @@ async def test_a_sound_draft_is_kept(settings: Settings) -> None:
     outcome = await run.ask()
 
     assert outcome.analysis is not None
-    assert outcome.analysis["review"] == {"ok": True, "issues": [], "revised": False}
+    assert outcome.analysis["review"] == {
+        "ok": True,
+        "issues": [],
+        "revised": False,
+        "findings": [],
+        "reviewer": "test-model",
+    }
     assert len(run.generator.calls) == 4
+
+
+async def test_only_agent_steps_ask_the_provider_to_cache(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),  # planner: one-off
+            tool_call("run_python", code="print(2.58)"),  # agent steps: cached
+            answer("Each 1,000 of spend adds 2.58."),
+            answer('{"ok": true, "issues": []}'),  # reviewer: one-off
+        ],
+    )
+
+    await run.ask(cache_scope="conversation-1")
+
+    marked = [CACHE_KEY in (kwargs or {}) for kwargs in run.generator.generation_kwargs]
+    assert marked == [False, True, True, False]
+    keys = {(kwargs or {}).get(CACHE_KEY) for kwargs in run.generator.generation_kwargs[1:3]}
+    assert keys == {cache_key("conversation-1")}
+
+
+async def test_a_separate_reviewer_reviews_the_draft(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),
+            tool_call("run_python", code="print(2.58)"),
+            answer("Each 1,000 of spend adds 2.58."),
+        ],
+        reviews=[answer('{"ok": true, "issues": []}', model="other-family-model")],
+    )
+
+    outcome = await run.ask()
+
+    assert run.reviewer is not None
+    assert len(run.reviewer.calls) == 1
+    assert "Draft answer:\nEach 1,000 of spend adds 2.58." in (run.reviewer.calls[0][-1].text or "")
+    assert len(run.generator.calls) == 3  # planner and agent only
+    assert outcome.analysis is not None
+    assert outcome.analysis["review"]["reviewer"] == "other-family-model"
+
+
+async def test_the_reviewer_is_told_what_the_figure_check_found(settings: Settings) -> None:
+    run = DeepRun(
+        settings.model_copy(update={"agent_figure_check": "record"}),  # no send-back first
+        [
+            answer(PLAN),
+            tool_call("run_python", code="print(2.58)"),
+            answer("Each 1,000 of spend adds 2.58, about 4.75% of sales."),
+            answer('{"ok": true, "issues": []}'),
+        ],
+    )
+
+    outcome = await run.ask()
+
+    review_prompt = run.generator.calls[3][-1].text or ""
+    assert "Automated checks:\n- These figures in the draft appear in no code output: 4.75" in (
+        review_prompt
+    )
+    assert outcome.analysis is not None
+    assert outcome.analysis["review"]["findings"] == [
+        "These figures in the draft appear in no code output: 4.75."
+    ]
+
+
+async def test_without_findings_the_reviewer_is_told_so(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),
+            tool_call("run_python", code="print(2.58)"),
+            answer("Each 1,000 of spend adds 2.58."),
+            answer('{"ok": true, "issues": []}'),
+        ],
+    )
+
+    await run.ask()
+
+    assert "Automated checks:\n(none found)" in (run.generator.calls[3][-1].text or "")
+
+
+async def test_a_deep_question_back_to_the_user_is_not_reviewed(settings: Settings) -> None:
+    run = DeepRun(
+        settings,
+        [
+            answer(PLAN),
+            tool_call("ask_user", question="Which spend?", options=["Online", "TV"]),
+        ],
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.answer == "Which spend?"
+    assert len(run.generator.calls) == 2  # no review call
+    assert not any(isinstance(e, ReviewEvent) for e in run.events)

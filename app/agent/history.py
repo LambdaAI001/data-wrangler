@@ -23,8 +23,17 @@ class HistoryMessage:
 
 
 def history_messages(history: Sequence[HistoryMessage], window: int) -> list[ChatMessage]:
-    """The last ``window`` messages as chat messages (none when ``window`` is 0)."""
-    recent = list(history)[-window:] if window else []
+    """At most the last ``window`` messages as chat messages (none when ``window`` is 0).
+
+    The window moves in jumps of half its size rather than one message per question, so
+    the start of the conversation the model sees stays the same for several questions in
+    a row and providers can serve it from their prompt cache. It holds between half of
+    ``window`` and ``window`` messages.
+    """
+    if window <= 0:
+        return []
+    messages = list(history)
+    recent = messages[window_start(len(messages), window) :]
     return [
         ChatMessage.from_user(m.content)
         if m.role == "user"
@@ -32,6 +41,15 @@ def history_messages(history: Sequence[HistoryMessage], window: int) -> list[Cha
         for m in recent
         if m.content
     ]
+
+
+def window_start(count: int, window: int) -> int:
+    """Index of the first of ``count`` messages kept by a window of ``window`` messages."""
+    excess = count - window
+    if excess <= 0:
+        return 0
+    step = -(-window // 2)  # ceil: a window of 1 still moves
+    return -(-excess // step) * step
 
 
 def earlier_answers(history: Sequence[HistoryMessage]) -> list[EarlierAnswer]:

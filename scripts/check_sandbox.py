@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import pandas as pd
 
+from app.executor import ExecutionResult
 from app.executor.sandbox import SandboxExecutor
 
 # Each probe prints exactly one line: "ok" if the isolation held, else what leaked.
@@ -163,6 +164,49 @@ async def check_parallel_runs(sandbox: SandboxExecutor) -> tuple[str, str]:
     return verdicts[0], verdicts[1]
 
 
+# A session (one answer's Python process): its variables persist, and when it ends nothing
+# it left behind is visible to whoever uses its account, or any other, next.
+SESSION_SETUP = """
+import os
+kept = 41
+open("/tmp/session-secret.txt", "w").write("tenant B secret")
+"""
+SESSION_REUSE = "print('ok' if kept == 41 else 'broken')"
+AFTER_SESSION = """
+import os
+leaks = []
+for root in ("/scratch", "/tmp", "/dev/shm"):
+    for folder, _, files in os.walk(root):
+        for name in files:
+            try:
+                data = open(os.path.join(folder, name), "rb").read()
+            except OSError:
+                continue
+            if b"tenant B" in data or data[:4] == b"PAR1":
+                leaks.append(os.path.join(folder, name))
+print("ok" if not leaks else f"LEAK: {leaks}")
+"""
+
+
+async def check_sessions(sandbox: SandboxExecutor, runs: int) -> tuple[str, str]:
+    def verdict(result: ExecutionResult) -> str:
+        lines = (result.stdout or "").strip().splitlines()
+        return lines[-1] if lines else f"no output; error: {result.error}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        secret = Path(tmp) / "secret.parquet"
+        pd.DataFrame({"tenant": ["B"]}).to_parquet(secret)
+        async with sandbox.session() as session:
+            await session.execute(SESSION_SETUP, {"df_secret": secret}, timeout_s=30)
+            reused = await session.execute(SESSION_REUSE, {}, timeout_s=30)
+    if reused.note:  # fell back to single runs: sessions are off or all taken
+        return f"not tested: {reused.note}", "not tested: no session"
+    # Enough single runs to land on every account, the session's included.
+    leftovers = [await sandbox.execute(AFTER_SESSION, {}, timeout_s=30) for _ in range(runs)]
+    leaks = [v for v in map(verdict, leftovers) if v != "ok"]
+    return verdict(reused), leaks[0] if leaks else "ok"
+
+
 async def main() -> int:
     url = os.environ.get("BELLA_SANDBOX_URL", "http://sandbox:8090")
     token = os.environ["BELLA_SANDBOX_TOKEN"]
@@ -170,7 +214,7 @@ async def main() -> int:
     async with httpx.AsyncClient() as http:
         slots = int(os.environ.get("BELLA_SANDBOX_SLOTS", "1"))
         sandbox = SandboxExecutor(
-            http, url, token, max_artifacts=0, max_artifact_bytes=1, slots=slots
+            http, url, token, max_artifacts=0, max_artifact_bytes=1, slots=slots, session_wait_s=10
         )
         for name, code in PROBES.items():
             result = await sandbox.execute(code, {}, timeout_s=30)
@@ -185,6 +229,17 @@ async def main() -> int:
             for name, verdict in [
                 ("a parallel run still works", victim),
                 ("cannot reach a parallel run's files, data or processes", attacker),
+            ]:
+                passed = verdict == "ok"
+                failures += not passed
+                total += 1
+                print(f"{'PASS' if passed else 'FAIL'}  {name}: {verdict}")
+        sessions = int(os.environ.get("BELLA_SANDBOX_SESSIONS", "1"))
+        if sessions > 0:
+            reused, after = await check_sessions(sandbox, runs=2 * (slots + sessions))
+            for name, verdict in [
+                ("variables persist within a session", reused),
+                ("an ended session leaves nothing behind", after),
             ]:
                 passed = verdict == "ok"
                 failures += not passed

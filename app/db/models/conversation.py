@@ -83,6 +83,10 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     model: Mapped[str | None] = mapped_column(String(255))
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
+    cached_prompt_tokens: Mapped[int | None] = mapped_column(Integer)
+    """Part of ``prompt_tokens`` served from the provider's prompt cache."""
+    cache_write_tokens: Mapped[int | None] = mapped_column(Integer)
+    """Part of ``prompt_tokens`` written to the provider's prompt cache."""
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
     """Estimated at answer time from the configured price of ``model``; None if unpriced."""
@@ -90,7 +94,14 @@ class Message(UUIDPrimaryKeyMixin, TimestampMixin, WorkspaceOwnedMixin, Base):
     follow_ups: Mapped[list[str] | None] = mapped_column(JSONB)
     """Suggested next questions, generated after the answer; None when there are none."""
     analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    """Deep analysis only: ``{"mode": "deep", "plan": [...], "review": {...}}``."""
+    """Deep analysis only: ``{"mode": "deep", "plan": [...], "review": {"ok", "issues",
+    "revised", "findings", "reviewer"}}`` (older answers lack the last two)."""
+    figures: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    clarification: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    """When Bella asked instead of answering: ``{"question", "options"}`` (``content`` is
+    the question); the user's next message is the reply."""
+    """Where each figure in the answer came from: ``{"sources": {figure: call id or
+    "context"}, "unsupported": [figure, ...]}``; None when it states no checked figure."""
     privacy: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     """Personal data masked before the model saw it: ``{"counts": {type: n}, "total": n}``.
     Counts only, never values. None when privacy protection was off."""

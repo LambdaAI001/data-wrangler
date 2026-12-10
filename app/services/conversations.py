@@ -272,12 +272,13 @@ class ConversationService:
         self._audit.record_for(
             workspace, "message.created", "conversation", conversation.id, {"chars": len(question)}
         )
-        # One attempt: re-running half an answer would confuse the client and cost tokens.
+        # A second attempt resumes an interrupted answer from its checkpoint; without
+        # checkpoints, re-running half an answer would confuse the client and cost tokens.
         enqueue(
             self._session,
             TURN_JOB,
             {"user_message_id": str(message.id), "request_id": request_id, "mode": mode},
-            max_attempts=1,
+            max_attempts=self._settings.turn_attempts,
         )
         try:
             await self._session.commit()

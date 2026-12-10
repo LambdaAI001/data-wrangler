@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.agent.history import HistoryMessage
+from app.agent.history import HistoryMessage, window_start
 from app.agent.prompts import VERIFY_PROMPT
 from app.core.config import Settings
 from app.executor import ExecutionResult
@@ -116,23 +116,84 @@ async def test_notes_can_be_turned_off(settings: Settings) -> None:
     assert run.generator.calls[0][-1].text == "now by month"
 
 
-async def test_figures_outside_the_code_output_are_counted_not_enforced(
+async def test_figures_found_nowhere_send_the_answer_back_once(settings: Settings) -> None:
+    # One trivial code run used to switch the check off; now every answer is checked.
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="print(df_balance.net_worth.sum())"),
+            answer("Net worth was NZ$949,278m, up 4.2% on the year before."),
+            tool_call("run_python", code="print(round(growth * 100, 1))"),
+            answer("Net worth was NZ$949,278m, up 4.1% on the year before."),
+        ],
+        ExecutionResult(stdout="949278"),
+        ExecutionResult(stdout="4.1"),
+    )
+
+    outcome = await run.ask()
+
+    assert outcome.reprompted
+    sent_back = run.generator.calls[2][-1].text or ""
+    assert sent_back.startswith("These figures in your answer appear in no output")
+    assert "4.2" in sent_back
+    assert "949278" not in sent_back  # printed: not questioned
+    assert outcome.answer == "Net worth was NZ$949,278m, up 4.1% on the year before."
+    assert outcome.figures.unsupported == []
+    first, second = (c["call_id"] for c in outcome.tool_calls)
+    assert outcome.figures.sources == {"949278": first, "4.1": second}
+
+
+async def test_figures_still_unsupported_after_the_second_try_are_recorded(
     settings: Settings,
 ) -> None:
     run = Run(
         settings,
         [
             tool_call("run_python", code="print(df_balance.net_worth.sum())"),
-            answer("Net worth was NZ$949,278m, up 4.2% on the year before."),
+            answer("Up 4.2%."),
+            answer("Up 4.2%, as before."),  # the model insists without computing it
         ],
         ExecutionResult(stdout="949278"),
     )
 
     outcome = await run.ask()
 
-    assert outcome.figures_outside_code == 1  # 4.2 was not printed
+    assert outcome.reprompted
+    assert len(run.generator.calls) == 3  # sent back once, never twice
+    assert outcome.figures.unsupported == ["4.2"]
+    assert outcome.figures_outside_code == 1
+
+
+async def test_figure_check_can_record_without_sending_back(settings: Settings) -> None:
+    record_only = settings.model_copy(update={"agent_figure_check": "record"})
+    run = Run(
+        record_only,
+        [tool_call("run_python", code="print(1)"), answer("Up 4.2%.")],
+        ExecutionResult(stdout="1"),
+    )
+
+    outcome = await run.ask()
+
     assert not outcome.reprompted
-    assert outcome.answer == "Net worth was NZ$949,278m, up 4.2% on the year before."
+    assert outcome.figures.unsupported == ["4.2"]
+
+
+async def test_scaled_and_percentage_figures_are_traced_to_their_output(
+    settings: Settings,
+) -> None:
+    run = Run(
+        settings,
+        [
+            tool_call("run_python", code="print(total, share)"),
+            answer("Revenue was KES 1.23M, 35.3% of it from Nairobi."),
+        ],
+        ExecutionResult(stdout="1234567 0.35301"),
+    )
+
+    outcome = await run.ask()
+
+    assert not outcome.reprompted
+    assert set(outcome.figures.sources) == {"1.23", "35.3"}
 
 
 async def test_figures_from_code_or_conversation_are_not_counted(settings: Settings) -> None:
@@ -149,3 +210,23 @@ async def test_figures_from_code_or_conversation_are_not_counted(settings: Setti
     outcome = await run.ask("And the mean?", history=history)
 
     assert outcome.figures_outside_code == 0
+
+
+@pytest.mark.parametrize(
+    ("count", "window", "start"),
+    [
+        (5, 20, 0),  # fits
+        (20, 20, 0),
+        (21, 20, 10),  # jumps by half the window...
+        (29, 20, 10),  # ...and stays put while the conversation grows
+        (30, 20, 10),
+        (31, 20, 20),
+        (2, 1, 1),
+        (3, 1, 2),
+    ],
+)
+def test_history_window_moves_in_jumps_to_keep_the_prefix_cacheable(
+    count: int, window: int, start: int
+) -> None:
+    assert window_start(count, window) == start
+    assert window // 2 <= count - start <= window or count <= window

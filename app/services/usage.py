@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy import Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.usage import TokenUsage
 from app.auth.context import WorkspaceContext
 from app.auth.permissions import Permission
 from app.core.config import Settings
@@ -20,18 +21,28 @@ from app.services.audit import AuditLog
 _MILLION = Decimal(1_000_000)
 
 
-def estimate_cost(
-    settings: Settings, model: str | None, prompt_tokens: int, completion_tokens: int
-) -> Decimal | None:
-    """USD cost from the configured price of ``model``; None when it has no price."""
+def estimate_cost(settings: Settings, model: str | None, usage: TokenUsage) -> Decimal | None:
+    """USD cost from the configured price of ``model``; None when it has no price.
+
+    Cached and cache-written prompt tokens use their own prices when set, and the input
+    price otherwise (so an estimate never comes out below the bill).
+    """
     price = settings.llm_prices.get(model or "")
     if price is None:
         return None
+    cached = price.cached_input_per_million
+    written = price.cache_write_per_million
     cost = (
-        Decimal(prompt_tokens) * Decimal(str(price.input_per_million))
-        + Decimal(completion_tokens) * Decimal(str(price.output_per_million))
+        _priced(usage.uncached_prompt_tokens, price.input_per_million)
+        + _priced(usage.cached_prompt_tokens, price.input_per_million if cached is None else cached)
+        + _priced(usage.cache_write_tokens, price.input_per_million if written is None else written)
+        + _priced(usage.completion_tokens, price.output_per_million)
     ) / _MILLION
     return cost.quantize(Decimal("0.000001"))
+
+
+def _priced(tokens: int, per_million: float) -> Decimal:
+    return Decimal(tokens) * Decimal(str(per_million))
 
 
 class BudgetExceededError(AppError):
@@ -61,6 +72,7 @@ class UsageRow:
     completion_tokens: int
     cost_usd: Decimal | None
     unpriced_answers: int
+    cached_prompt_tokens: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,9 +140,18 @@ class UsageService:
         }[group_by]
         tokens_in = func.coalesce(func.sum(Message.prompt_tokens), 0)
         tokens_out = func.coalesce(func.sum(Message.completion_tokens), 0)
+        tokens_cached = func.coalesce(func.sum(Message.cached_prompt_tokens), 0)
         unpriced = func.count().filter(Message.cost_usd.is_(None))
         statement = (
-            select(key, func.count(), tokens_in, tokens_out, func.sum(Message.cost_usd), unpriced)
+            select(
+                key,
+                func.count(),
+                tokens_in,
+                tokens_out,
+                func.sum(Message.cost_usd),
+                unpriced,
+                tokens_cached,
+            )
             .join(Conversation, Conversation.id == Message.conversation_id)
             .where(
                 Message.workspace_id == context.id,
@@ -150,6 +171,7 @@ class UsageService:
                 completion_tokens=int(row[3] or 0),
                 cost_usd=row[4],
                 unpriced_answers=int(row[5]),
+                cached_prompt_tokens=int(row[6] or 0),
             )
             for row in (await self._session.execute(statement)).all()
         ]
@@ -161,6 +183,7 @@ class UsageService:
             completion_tokens=sum(g.completion_tokens for g in groups),
             cost_usd=sum(priced, Decimal(0)) if priced else None,
             unpriced_answers=sum(g.unpriced_answers for g in groups),
+            cached_prompt_tokens=sum(g.cached_prompt_tokens for g in groups),
         )
         budget = await self._session.scalar(
             select(Workspace.monthly_token_budget).where(Workspace.id == context.id)

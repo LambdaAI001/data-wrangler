@@ -119,3 +119,15 @@ CORE: tuple[EvalCase, ...] = (
 )
 
 CASES: tuple[EvalCase, ...] = CORE + tuple(case for domain in DOMAINS for case in domain.CASES)
+
+
+SMOKE: tuple[str, ...] = (
+    "stats-nz-household-net-worth",  # basic: one figure, straight from the data
+    "totals-row-and-suppressed-value",  # data traps: a totals row and a suppressed value
+    "large-dataset-via-sql",  # the sql() path for data too large to load
+    "interactive-bar-chart",  # charts
+    "question-beyond-the-data",  # saying what the data cannot answer
+    "finance-revenue-without-duplicates",  # several steps building on each other
+    "marketing-simpsons-paradox",  # senior: method matters
+)
+"""A few cases covering each kind of work, run on pull requests that change the agent."""

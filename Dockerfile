@@ -12,11 +12,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
 
 FROM python:3.12.16-slim-trixie AS runtime
-# bella runs the API. sandbox-runner-1..4 are the accounts the sandbox service runs agent
-# code as, one per parallel slot, each with its own group so runs cannot read each other's
-# files (the same image serves both; see docker-compose.yml).
+# bella runs the API. sandbox-runner-1..8 are the accounts the sandbox service runs agent
+# code as, one per parallel slot and one per open session (BELLA_SANDBOX_SLOTS + _SESSIONS,
+# at most 8), each with its own group so runs cannot read each other's files (the same
+# image serves both; see docker-compose.yml).
 RUN groupadd --system bella && useradd --system --gid bella --no-create-home bella && \
-    for n in 1 2 3 4; do \
+    for n in 1 2 3 4 5 6 7 8; do \
       groupadd --system "sandbox-$n" && \
       useradd --system --gid "sandbox-$n" --no-create-home --shell /usr/sbin/nologin \
         "sandbox-runner-$n"; \

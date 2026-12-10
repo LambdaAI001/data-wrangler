@@ -63,6 +63,7 @@ export function LiveTurnView({
         placeholder={working ? <ThinkingIndicator label={activityLabel(turn)} /> : null}
         messageId={turn.answer?.messageId ?? null}
         followUps={turn.followUps}
+        options={turn.answer?.clarification?.options ?? []}
         privacy={turn.privacy}
         plan={turn.plan}
         review={turn.review}

@@ -3,7 +3,7 @@
  * timeline shared by live turns and saved messages. No React here, so it is unit-tested.
  */
 import type { StreamEvent } from "@/api/sse";
-import type { Message, PrivacySummary, ReviewInfo } from "@/api/types";
+import type { Clarification, Message, PrivacySummary, ReviewInfo } from "@/api/types";
 
 export type StepStatus = "running" | "done" | "failed";
 
@@ -47,6 +47,8 @@ export interface AnswerInfo {
   completionTokens: number | null;
   latencyMs: number | null;
   costUsd: string | null;
+  /** Set when Bella asked a clarifying question instead of answering. */
+  clarification: Clarification | null;
 }
 
 export interface LiveTurn {
@@ -104,6 +106,12 @@ const num = (value: unknown): number | null =>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toClarification(value: unknown): Clarification | null {
+  if (!isRecord(value) || !Array.isArray(value.options)) return null;
+  const options = value.options.map(String).filter(Boolean);
+  return options.length > 0 ? { question: str(value.question), options } : null;
 }
 
 /** Apply one stream event to the in-progress turn. Never mutates `turn`. */
@@ -173,6 +181,7 @@ export function applyEvent(turn: LiveTurn, { event, data }: StreamEvent): LiveTu
         completionTokens: num(data.completion_tokens),
         latencyMs: num(data.latency_ms),
         costUsd: data.cost_usd === null || data.cost_usd === undefined ? null : String(data.cost_usd),
+        clarification: toClarification(data.clarification),
       };
       // Artifacts the stream did not announce (for example after a replay) still show.
       const known = new Set(turn.artifacts.map((a) => a.id));

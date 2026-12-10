@@ -5,6 +5,20 @@ Callers depend only on :class:`CodeExecutor`. Phase 1 ships
 sandbox behind the same interface.
 """
 
-from app.executor.base import ArtifactFile, CodeExecutor, ExecutionResult
+from app.executor.base import (
+    ArtifactFile,
+    CodeExecutor,
+    ExecutionResult,
+    ExecutionSession,
+    StatelessSession,
+    stateless_session,
+)
 
-__all__ = ["ArtifactFile", "CodeExecutor", "ExecutionResult"]
+__all__ = [
+    "ArtifactFile",
+    "CodeExecutor",
+    "ExecutionResult",
+    "ExecutionSession",
+    "StatelessSession",
+    "stateless_session",
+]

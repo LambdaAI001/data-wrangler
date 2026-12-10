@@ -9,7 +9,7 @@ import structlog
 from haystack.components.generators.chat import FallbackChatGenerator
 from haystack.components.generators.chat.types import ChatGenerator
 
-from app.agent.llm.adapter import ProviderAdapter
+from app.agent.llm.adapter import PromptCaching, ProviderAdapter
 from app.agent.llm.providers import create_generator
 from app.core.llm_settings import LLMSettings, Provider
 
@@ -20,11 +20,15 @@ __all__ = [
     "build_chat_generator",
     "build_deep_generator",
     "build_follow_ups_generator",
+    "build_review_generator",
 ]
 
 
 def _adapted(provider: Provider, model: str, settings: LLMSettings) -> ProviderAdapter:
-    return ProviderAdapter(create_generator(provider, model, settings), provider, model)
+    caching = PromptCaching(
+        enabled=settings.llm_prompt_caching, anthropic_ttl=settings.llm_anthropic_cache_ttl
+    )
+    return ProviderAdapter(create_generator(provider, model, settings), provider, model, caching)
 
 
 def build_chat_generator(settings: LLMSettings) -> ChatGenerator | None:
@@ -69,3 +73,18 @@ def build_deep_generator(settings: LLMSettings) -> ChatGenerator | None:
         return None
     deep = settings.model_copy(update={"llm_provider": provider, "llm_model": model})
     return build_chat_generator(deep)
+
+
+def build_review_generator(settings: LLMSettings) -> ChatGenerator | None:
+    """The deep analysis reviewer, when it differs from the deep model; None means "review
+    with the deep generator" (the default), or that its provider has no credentials.
+
+    No fallback: a review that fails leaves the draft as it is.
+    """
+    provider, model = settings.review_job
+    if (provider, model) == settings.deep_job:
+        return None
+    if not settings.has_credentials(provider):
+        logger.warning("llm_reviewer_skipped", provider=provider.value, reason="no credentials")
+        return None
+    return _adapted(provider, model, settings)

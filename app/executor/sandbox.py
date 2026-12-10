@@ -2,17 +2,20 @@
 
 import base64
 import binascii
+import contextlib
+import dataclasses
 import json
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
+from typing import Any
 
 import anyio
 import httpx
 import structlog
 
 from app.executor.artifacts import is_acceptable, is_vegalite
-from app.executor.base import ArtifactFile, ExecutionResult
+from app.executor.base import ArtifactFile, ExecutionResult, ExecutionSession, StatelessSession
 
 logger = structlog.get_logger(__name__)
 
@@ -25,11 +28,17 @@ _CONNECT_BACKOFF_S = 1.0
 _CRLF = b"\r\n"
 
 
-class SandboxExecutor:
-    """Sends each execution to the sandbox service.
+class _SessionGoneError(Exception):
+    """The sandbox no longer has the session (ended as idle, or the sandbox restarted)."""
 
-    Dataset files travel with every request; the sandbox keeps nothing between runs, so
-    no tenant's data can be left behind for the next one.
+
+class SandboxExecutor:
+    """Sends executions to the sandbox service.
+
+    A single run (:meth:`execute`) carries its dataset files; the sandbox keeps nothing
+    afterwards, so no tenant's data can be left behind for the next one. A session
+    (:meth:`session`) leases one sandbox account for an answer: datasets travel once, and
+    variables persist between runs until the session ends.
 
     The sandbox runs `slots` executions at a time. Runs beyond that wait here, before
     their request is sent, so a queue never eats into a run's own time limit.
@@ -44,8 +53,10 @@ class SandboxExecutor:
         max_artifacts: int,
         max_artifact_bytes: int,
         slots: int = 1,
+        session_wait_s: float = 5.0,
     ) -> None:
         self._http = http
+        self._session_wait_s = session_wait_s
         self._slots = anyio.Semaphore(slots)
         self._url = url.rstrip("/")
         self._token = token
@@ -59,28 +70,85 @@ class SandboxExecutor:
     async def execute(
         self, code: str, datasets: Mapping[str, Path], timeout_s: float
     ) -> ExecutionResult:
+        async with self._slots:
+            return await self._run("/v1/execute", code, datasets, timeout_s)
+
+    @contextlib.asynccontextmanager
+    async def session(self) -> AsyncIterator[ExecutionSession]:
+        """A sandbox session for the runs of one answer, ended on exit.
+
+        Opened on the first run, so an answer that runs no code leases nothing.
+        """
+        session = SandboxSession(self)
+        try:
+            yield session
+        finally:
+            with anyio.CancelScope(shield=True):
+                await session.close()
+
+    async def open_session(self) -> str | None:
+        """Lease a sandbox session; None when none is free in time or the sandbox fails."""
+        try:
+            response = await self._http.post(
+                f"{self._url}/v1/sessions",
+                json={"wait_s": self._session_wait_s},
+                headers=self._auth(),
+                timeout=self._session_wait_s + _OVERHEAD_S,
+            )
+        except httpx.HTTPError:
+            logger.warning("sandbox_session_unavailable", reason="request_failed")
+            return None
+        if response.status_code != 201:
+            logger.info("sandbox_session_unavailable", status=response.status_code)
+            return None
+        return str(response.json()["session_id"])
+
+    async def close_session(self, session_id: str) -> None:
+        """End a session (best effort: the sandbox ends idle sessions anyway)."""
+        try:
+            await self._http.delete(
+                f"{self._url}/v1/sessions/{session_id}", headers=self._auth(), timeout=30.0
+            )
+        except httpx.HTTPError:
+            logger.warning("sandbox_session_close_failed")
+
+    async def execute_in_session(
+        self, session_id: str, code: str, datasets: Mapping[str, Path], timeout_s: float
+    ) -> ExecutionResult:
+        """Run in a session; raises _SessionGoneError when the sandbox no longer has it."""
+        async with self._slots:
+            return await self._run(f"/v1/sessions/{session_id}/execute", code, datasets, timeout_s)
+
+    def _auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token}"}
+
+    async def _run(
+        self, path: str, code: str, datasets: Mapping[str, Path], timeout_s: float
+    ) -> ExecutionResult:
         fields = {variable: f"dataset-{n}" for n, variable in enumerate(datasets)}
         request = json.dumps({"code": code, "timeout_s": timeout_s, "datasets": fields})
         files = [(fields[v], Path(p)) for v, p in datasets.items()]
-        async with self._slots:
-            return await self._send(request, files, timeout_s)
+        return await self._send(path, request, files, timeout_s)
 
     async def _send(
-        self, request: str, files: list[tuple[str, Path]], timeout_s: float
+        self, path: str, request: str, files: list[tuple[str, Path]], timeout_s: float
     ) -> ExecutionResult:
+        report: dict[str, Any] = {}
         for attempt in range(1, _CONNECT_ATTEMPTS + 1):
             body = await _MultipartStream.build(request, files)  # a stream is single-use
             try:
                 response = await self._http.post(
-                    f"{self._url}/v1/execute",
+                    f"{self._url}{path}",
                     content=body.chunks(),
                     headers={
-                        "Authorization": f"Bearer {self._token}",
+                        **self._auth(),
                         "Content-Type": f"multipart/form-data; boundary={body.boundary}",
                         "Content-Length": str(body.length),
                     },
                     timeout=timeout_s + _OVERHEAD_S,
                 )
+                if response.status_code == 404 and path.startswith("/v1/sessions/"):
+                    raise _SessionGoneError
                 response.raise_for_status()
                 report = response.json()
                 break
@@ -100,6 +168,7 @@ class SandboxExecutor:
             error=report.get("error"),
             timed_out=bool(report.get("timed_out")),
             output_truncated=bool(report.get("output_truncated")),
+            session_restarted=bool(report.get("session_restarted")),
             artifacts=self._artifacts(report.get("artifacts") or []),
         )
 
@@ -118,6 +187,62 @@ class SandboxExecutor:
             filename = Path(str(item.get("filename", default))).name[:100] or default
             artifacts.append(ArtifactFile(filename, content_type, data))
         return artifacts
+
+
+class SandboxSession:
+    """One answer's runs in a sandbox session, opened on the first run.
+
+    Each dataset is uploaded once. If the sandbox lost the session (ended as idle, or
+    restarted), a new one is opened, every dataset sent again, and the run reported as
+    ``session_restarted``. If no session can be had, the answer carries on with single
+    runs (:class:`StatelessSession`), as before sessions existed.
+    """
+
+    def __init__(self, executor: SandboxExecutor) -> None:
+        self._executor = executor
+        self._id: str | None = None
+        self._opened_before = False
+        self._datasets: dict[str, Path] = {}
+        self._sent: set[str] = set()
+        self._fallback: StatelessSession | None = None
+
+    async def execute(
+        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+    ) -> ExecutionResult:
+        self._datasets.update(datasets)
+        if self._fallback is None:
+            for _ in range(2):  # at most one reopen: a sandbox that keeps losing it is down
+                restarted = self._id is None and self._opened_before
+                session_id = self._id or await self._open()
+                if session_id is None:
+                    break
+                new = {v: p for v, p in self._datasets.items() if v not in self._sent}
+                try:
+                    result = await self._executor.execute_in_session(
+                        session_id, code, new, timeout_s
+                    )
+                except _SessionGoneError:
+                    logger.info("sandbox_session_lost")
+                    self._id = None
+                    continue
+                self._sent |= set(new)
+                if restarted and not result.session_restarted:
+                    return dataclasses.replace(result, session_restarted=True)
+                return result
+            self._fallback = StatelessSession(self._executor)
+        return await self._fallback.execute(code, dict(self._datasets), timeout_s)
+
+    async def _open(self) -> str | None:
+        self._id = await self._executor.open_session()
+        self._sent = set()
+        if self._id is not None:
+            self._opened_before = True
+        return self._id
+
+    async def close(self) -> None:
+        if self._id is not None:
+            session_id, self._id = self._id, None
+            await self._executor.close_session(session_id)
 
 
 class _MultipartStream:

@@ -49,12 +49,17 @@ Saves the message, queues the answer, and streams the agent's work as Server-Sen
   to call tools, the answer was sent back for verification with code, or the fallback
   model took over). Clear the draft; the discarded text may be shown as narration.
 - `note` `{text}`: narration (what the model said it would do before a tool step) that was
-  never part of the draft. Show it with the analysis steps, not as answer text.
+  never part of the draft, or word that an interrupted answer is being resumed on another
+  worker (after an `answer_reset`). Show it with the analysis steps, not as answer text.
 - `answer` `{message_id, content, model, verified, artifact_ids, prompt_tokens,
-  completion_tokens, latency_ms, cost_usd}`, or `error` `{code, message, request_id}`
+  completion_tokens, latency_ms, cost_usd, unsupported_figures, clarification}`, or `error`
+  `{code, message, request_id}`
   (`code` is `stopped` when the user stopped the turn).
-  The answer's `content` is authoritative: replace the draft with it. On `error`, drop
-  any draft.
+  The answer's `content` is authoritative: replace the draft with it.
+  `unsupported_figures` lists figures in it that no tool output, question or earlier
+  message contains, after the model was asked once to compute them (usually empty).
+  `clarification` `{question, options}` is set when Bella asked instead of answering (the
+  content is the question): offer the options as replies. On `error`, drop any draft.
 - `follow_ups` `{message_id, questions}`: up to three suggested next questions, sent
   after `answer` (best effort; absent if they could not be made in time)
 - `done` `{}`

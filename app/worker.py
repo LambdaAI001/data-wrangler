@@ -17,7 +17,12 @@ import structlog
 from haystack.components.generators.chat.types import ChatGenerator
 
 from app.agent.follow_ups import FollowUpSuggester
-from app.agent.llm import build_chat_generator, build_deep_generator, build_follow_ups_generator
+from app.agent.llm import (
+    build_chat_generator,
+    build_deep_generator,
+    build_follow_ups_generator,
+    build_review_generator,
+)
 from app.agent.service import AgentService
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -66,6 +71,14 @@ def _deep_generator(settings: Settings, stack: AsyncExitStack) -> ChatGenerator 
     if deep is not None:
         stack.push_async_callback(deep.close_async)  # type: ignore[attr-defined]
     return deep
+
+
+def _review_generator(settings: Settings, stack: AsyncExitStack) -> ChatGenerator | None:
+    """Deep analysis's own reviewer when one is configured; None reviews with the deep model."""
+    reviewer = build_review_generator(settings)
+    if reviewer is not None:
+        stack.push_async_callback(reviewer.close_async)  # type: ignore[attr-defined]
+    return reviewer
 
 
 def _follow_up_suggester(
@@ -120,6 +133,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
                 ),
                 detector,
                 _deep_generator(settings, stack),
+                _review_generator(settings, stack),
             ),
             ArtifactService(session_factory, storage),
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),
@@ -157,6 +171,7 @@ def build_executor(settings: Settings, http: httpx.AsyncClient) -> CodeExecutor:
             max_artifacts=settings.executor_max_artifacts,
             max_artifact_bytes=settings.executor_max_artifact_bytes,
             slots=settings.sandbox_slots,
+            session_wait_s=settings.sandbox_session_wait_s,
         )
     logger.warning("code_runs_without_sandbox", hint="development only")
     return SubprocessExecutor(ExecutorLimits.from_settings(settings))

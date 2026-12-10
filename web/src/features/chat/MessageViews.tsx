@@ -74,6 +74,8 @@ export interface AssistantTurnProps {
   feedback?: Feedback | null;
   /** Suggested next questions (shown when `onAsk` is given: the latest answer). */
   followUps?: readonly string[];
+  /** Replies offered for a clarifying question (shown instead of follow-ups). */
+  options?: readonly string[];
   onAsk?: (question: string) => void;
   /** Datasets the answer's code used. */
   sources?: readonly SourceDataset[];
@@ -180,6 +182,7 @@ export function AssistantTurn(props: AssistantTurnProps) {
               content={content}
               verified={verified}
               usedData={steps.length > 0}
+              asking={(props.options?.length ?? 0) > 0}
               onOpenCode={verified && steps.length > 0 ? () => open("code") : undefined}
               privacy={props.privacy ?? null}
               deep={(props.plan?.length ?? 0) > 0 || Boolean(props.review)}
@@ -189,7 +192,13 @@ export function AssistantTurn(props: AssistantTurnProps) {
               onRewrite={onRewrite}
             />
           )}
-          {answered && onAsk && <RelatedQuestions questions={props.followUps ?? []} onAsk={onAsk} />}
+          {answered &&
+            onAsk &&
+            ((props.options?.length ?? 0) > 0 ? (
+              <RelatedQuestions title="Choose one" label="Replies" questions={props.options ?? []} onAsk={onAsk} />
+            ) : (
+              <RelatedQuestions questions={props.followUps ?? []} onAsk={onAsk} />
+            ))}
         </div>
       </Message>
     </PrivacyProvider>
@@ -226,6 +235,7 @@ export function SavedAssistantMessage({
       messageId={message.id}
       feedback={message.feedback ?? null}
       followUps={message.follow_ups ?? []}
+      options={message.clarification?.options ?? []}
       onAsk={onAsk}
       sources={datasetsUsed(entries, datasets)}
       privacy={message.privacy ?? null}

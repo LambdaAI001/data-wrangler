@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Dataset, DatasetStatus
+from app.repositories.saved_tables import SavedTableRepository
 
 
 class DatasetRepository:
@@ -57,3 +58,13 @@ class DatasetRepository:
 
     async def delete(self, dataset: Dataset) -> None:
         await self._session.delete(dataset)
+
+    async def delete_saved_tables_from(
+        self, workspace_id: uuid.UUID, dataset_id: uuid.UUID
+    ) -> Sequence[str]:
+        """Delete the saved tables computed from a dataset; returns their object keys."""
+        tables = SavedTableRepository(self._session)
+        made = list(await tables.made_from(workspace_id, dataset_id))
+        for table in made:
+            await tables.delete(table)
+        return [table.parquet_storage_key for table in made]

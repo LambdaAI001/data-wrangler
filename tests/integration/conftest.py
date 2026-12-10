@@ -63,6 +63,8 @@ def integration_settings() -> Settings:
             os.environ.get("BELLA_TEST_STORAGE_SECRET_KEY", "bella-local-secret")
         ),
         storage_bucket="bella-test",
+        # Most tests use a handful of rows about people; test_small_groups_api turns it on.
+        privacy_min_group_size=0,
     )
 
 

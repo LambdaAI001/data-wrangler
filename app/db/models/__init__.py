@@ -14,6 +14,7 @@ from app.db.models.conversation import (
 from app.db.models.dataset import Dataset, DatasetStatus
 from app.db.models.glossary import GlossaryTerm
 from app.db.models.job import Job, JobStatus
+from app.db.models.saved_table import SavedTable, saved_table_sources
 from app.db.models.user import User, WorkspaceMembership, WorkspaceRole
 from app.db.models.workspace import Workspace
 
@@ -31,10 +32,12 @@ __all__ = [
     "Message",
     "MessageFeedback",
     "MessageRole",
+    "SavedTable",
     "TurnCheckpoint",
     "User",
     "Workspace",
     "WorkspaceMembership",
     "WorkspaceRole",
     "conversation_datasets",
+    "saved_table_sources",
 ]

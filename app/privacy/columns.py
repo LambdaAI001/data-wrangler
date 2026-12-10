@@ -10,7 +10,7 @@ masked exactly, wherever it appears.
 import re
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from itertools import accumulate
 
 from app.privacy.detector import PiiDetector
@@ -76,6 +76,24 @@ def entity_from_values(detector: PiiDetector, column: str, values: Sequence[str]
         if (line, span.entity) not in found:
             found.add((line, span.entity))
             hits[span.entity] += 1
+    if not hits:
+        return None
+    entity, count = hits.most_common(1)[0]
+    return entity if count / len(sample) >= _MIN_SHARE else None
+
+
+def entity_from_known(values: Sequence[str], known: Mapping[str, str]) -> str | None:
+    """The entity of a column whose values come from a personal-data column.
+
+    ``known`` maps the values of the source datasets' personal-data columns to their
+    entity type. A table Bella derives keeps those values, whatever the column is now
+    called, so lineage settles what name and text detection may miss. As with
+    detection, at least half the sampled values must agree.
+    """
+    sample = [v.strip() for v in values if v and v.strip()][:SAMPLE_VALUES]
+    if not sample or not known:
+        return None
+    hits = Counter(entity for value in sample if (entity := known.get(value)) is not None)
     if not hits:
         return None
     entity, count = hits.most_common(1)[0]

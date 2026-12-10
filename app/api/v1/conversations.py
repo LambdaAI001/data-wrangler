@@ -30,6 +30,8 @@ from app.schemas.conversations import (
     FeedbackWrite,
     MessageCreate,
     MessageRead,
+    SavedTableList,
+    SavedTableRead,
 )
 from app.services.conversations import ConversationView
 from app.services.export import ExportService
@@ -43,6 +45,10 @@ Saves the message, queues the answer, and streams the agent's work as Server-Sen
 - `tool_call` `{call_id, tool, arguments}` (for run_python, `arguments.code` is the code)
 - `tool_result` `{call_id, tool, output, is_error, duration_ms}` (output truncated)
 - `artifact` `{call_id, artifact_id, filename, content_type, url}`
+- `table_saved` `{call_id, table_id, name, variable, rows, columns, personal_data}`: the
+  code kept a table for later questions in this conversation (``save_table``); later
+  answers load it as `variable`. `personal_data` lists the personal data types found in
+  its columns. See `GET .../tables`.
 - `answer_delta` `{text}`: append `text` to the draft answer. The model's text is streamed
   as it is written, in coalesced pieces (not one event per token).
 - `answer_reset` `{}`: the draft streamed so far is not the final answer (the model went on
@@ -112,7 +118,7 @@ async def delete_conversation(
     service: ConversationServiceDep,
     storage: StorageDep,
 ) -> None:
-    """Delete one of your conversations, with its messages and charts."""
+    """Delete one of your conversations, with its messages, charts and saved tables."""
     await service.delete(workspace, conversation_id, storage)
 
 
@@ -148,6 +154,40 @@ async def get_conversation(
             for message in view.messages
         ],
     )
+
+
+@router.get("/{conversation_id}/tables", response_model=SavedTableList)
+async def list_saved_tables(
+    conversation_id: uuid.UUID, workspace: ConversationUser, service: ConversationServiceDep
+) -> SavedTableList:
+    """Tables Bella kept in this conversation for later questions, oldest first."""
+    tables = await service.saved_tables(workspace, conversation_id)
+    return SavedTableList(
+        items=[
+            SavedTableRead.model_validate(table).model_copy(
+                update={
+                    "columns": [
+                        str(c.get("name", ""))
+                        for c in table.profile.get("columns") or []
+                        if isinstance(c, dict)
+                    ]
+                }
+            )
+            for table in tables
+        ]
+    )
+
+
+@router.delete("/{conversation_id}/tables/{table_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_saved_table(
+    conversation_id: uuid.UUID,
+    table_id: uuid.UUID,
+    workspace: ConversationUser,
+    service: ConversationServiceDep,
+    storage: StorageDep,
+) -> None:
+    """Delete a table Bella kept; later answers no longer have it."""
+    await service.delete_saved_table(workspace, conversation_id, table_id, storage)
 
 
 @router.put(

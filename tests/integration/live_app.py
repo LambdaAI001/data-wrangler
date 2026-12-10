@@ -31,6 +31,7 @@ from app.services.connections import IMPORT_JOB
 from app.services.conversations import TURN_JOB
 from app.services.dataset_import import DatasetImporter
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
+from app.services.saved_tables import SavedTableStore
 from app.services.turns import TurnRunner
 from tests.tokens import StaticKeys, make_token
 
@@ -149,6 +150,7 @@ class LiveApp:
             self.events,
             settings,
             FollowUpSuggester(follow_ups) if follow_ups is not None else None,
+            tables=SavedTableStore(self.session_factory, self.storage, settings, self.detector),
         )
         worker = Worker(
             JobQueue(self.session_factory),

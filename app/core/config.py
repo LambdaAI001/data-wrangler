@@ -78,11 +78,15 @@ class Settings(LLMSettings):
     executor_max_artifacts: int = Field(default=5, ge=0)
     executor_max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
     executor_eager_load_max_bytes: int = Field(default=200 * 1024 * 1024, ge=0)
+    """Datasets whose Parquet file is larger are not preloaded; the agent queries them
+    with sql() instead (DuckDB, without loading the whole table into memory)."""
     # One Python process per answer, so variables persist from run to run. Off: every run
     # starts afresh (slower, and the model must recompute what it already had).
     executor_sessions: bool = True
-    """Datasets whose Parquet file is larger are not preloaded; the agent queries them
-    with sql() instead (DuckDB, without loading the whole table into memory)."""
+    executor_max_tables: int = Field(default=3, ge=0)
+    """Tables one run may keep with save_table (see app.services.saved_tables)."""
+    executor_max_table_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+    """The largest table save_table keeps, as Parquet."""
 
     # Rate limits, per user (0 disables a limit)
     rate_limit_requests_per_minute: int = Field(default=300, ge=0)
@@ -181,10 +185,20 @@ class Settings(LLMSettings):
     """Mask personal data (Presidio) in everything sent to the language model."""
     privacy_spacy_model: str = "en_core_web_lg"
     privacy_score_threshold: float = Field(default=0.4, ge=0, le=1)
+    privacy_name_model: str = ""
+    """A multilingual model finding names spaCy's English model misses (Swahili, Sheng): a
+    directory exported by scripts/export_name_model.py; empty uses spaCy alone. Needs the
+    optional ``names`` dependencies. The worker image has them and the model (see
+    app/privacy/names.py)."""
+    privacy_min_group_size: int = Field(default=5, ge=0, le=100)
+    """Aggregates over fewer rows of data about people are hidden from the model (see
+    SmallGroups in app/executor/runner.py); 0 turns this off. Workspaces may override it."""
     follow_ups_enabled: bool = True
     """Suggest three follow-up questions after each answer (one short extra model call)."""
     follow_ups_timeout_s: float = Field(default=30.0, gt=0)
     agent_max_datasets: int = Field(default=50, ge=1)
+    agent_saved_tables_max: int = Field(default=20, ge=0)
+    """Tables one conversation may keep (save_table); 0 turns saving off."""
     agent_glossary_max_chars: int = Field(default=12_000, ge=0)
     """Glossary text sent with each question (about 3k tokens); terms it uses go first."""
     glossary_max_terms: int = Field(default=500, ge=1)

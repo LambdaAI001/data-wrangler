@@ -22,12 +22,15 @@ from app.db.models import (
     Message,
     MessageFeedback,
     MessageRole,
+    SavedTable,
 )
 from app.infra.storage import ObjectStore
 from app.jobs.queue import enqueue
 from app.repositories.conversations import ConversationRepository
 from app.repositories.datasets import DatasetRepository
+from app.repositories.saved_tables import SavedTableRepository
 from app.services.audit import AuditLog
+from app.services.saved_tables import delete_table_objects
 from app.services.usage import UsageService
 from app.services.workspaces import WorkspaceContext
 
@@ -67,6 +70,12 @@ class Turn:
     history: list[HistoryMessage]
     datasets: list[Dataset]
     glossary: list[GlossaryEntry] = field(default_factory=list)
+    saved_tables: list[SavedTable] = field(default_factory=list)
+    """Tables Bella kept earlier in the conversation (save_table)."""
+    saved_sources: dict[uuid.UUID, frozenset[uuid.UUID]] = field(default_factory=dict)
+    """Each saved table's source datasets, by table id."""
+    min_group_size: int = 0
+    """Hide aggregates over fewer rows of data about people (the workspace's setting)."""
 
 
 class ConversationService:
@@ -197,7 +206,8 @@ class ConversationService:
     async def delete(
         self, workspace: WorkspaceContext, conversation_id: uuid.UUID, storage: ObjectStore
     ) -> None:
-        """Delete a conversation with its messages and charts. Only its creator may."""
+        """Delete a conversation with its messages, charts and saved tables. Only its
+        creator may."""
         conversation = await self._get(workspace, conversation_id)
         if conversation.created_by != workspace.user_id:
             raise PermissionDeniedError(
@@ -206,21 +216,27 @@ class ConversationService:
         messages = list(await self._conversations.messages(conversation.id))
         if messages and self._awaiting_answer(messages[-1]):
             raise ConflictError("Wait for the current answer to finish before deleting.")
-        keys = [a.storage_key for a in await self._conversations.artifacts(conversation.id)]
+        charts = [a.storage_key for a in await self._conversations.artifacts(conversation.id)]
+        tables = [
+            t.parquet_storage_key
+            for t in await SavedTableRepository(self._session).list(workspace.id, conversation.id)
+        ]
+        keys = charts + tables
         self._audit.record_for(
             workspace,
             "conversation.deleted",
             "conversation",
             conversation.id,
-            {"messages": len(messages), "artifacts": len(keys)},
+            {"messages": len(messages), "artifacts": len(charts), "saved_tables": len(tables)},
         )
-        await self._conversations.delete(conversation)  # messages and artifacts cascade
+        # Messages, artifacts and saved tables cascade.
+        await self._conversations.delete(conversation)
         await self._session.commit()
         for key in keys:  # after the commit: rows never point at missing files
             try:
                 await storage.delete(key)
-            except Exception:  # an orphaned chart must not fail the request
-                logger.warning("artifact_delete_failed", key=key, exc_info=True)
+            except Exception:  # an orphaned object must not fail the request
+                logger.warning("storage_delete_failed", key=key, exc_info=True)
 
     async def start_turn(
         self,
@@ -298,6 +314,45 @@ class ConversationService:
         messages = await self._conversations.messages(conversation_id)
         if not any(m.id == message_id and m.role is MessageRole.USER for m in messages):
             raise NotFoundError("Message not found.")
+
+    async def saved_tables(
+        self, workspace: WorkspaceContext, conversation_id: uuid.UUID
+    ) -> Sequence[SavedTable]:
+        """The tables Bella kept in a conversation, oldest first."""
+        conversation = await self._get(workspace, conversation_id)
+        return await SavedTableRepository(self._session).list(workspace.id, conversation.id)
+
+    async def delete_saved_table(
+        self,
+        workspace: WorkspaceContext,
+        conversation_id: uuid.UUID,
+        table_id: uuid.UUID,
+        storage: ObjectStore,
+    ) -> None:
+        """Delete a saved table. Like the conversation, only its creator may, and not
+        while an answer (which may be using it) is running."""
+        conversation = await self._get(workspace, conversation_id)
+        if conversation.created_by != workspace.user_id:
+            raise PermissionDeniedError(
+                "Only the person who started this conversation can delete its tables."
+            )
+        tables = SavedTableRepository(self._session)
+        table = await tables.get(workspace.id, table_id)
+        if table is None or table.conversation_id != conversation.id:
+            raise NotFoundError("Table not found.")
+        messages = list(await self._conversations.messages(conversation.id))
+        if messages and self._awaiting_answer(messages[-1]):
+            raise ConflictError("Wait for the current answer to finish before deleting.")
+        self._audit.record_for(
+            workspace,
+            "saved_table.deleted",
+            "saved_table",
+            table.id,
+            {"conversation_id": str(conversation.id), "name": table.name},
+        )
+        await tables.delete(table)
+        await self._session.commit()
+        await delete_table_objects(storage, [table])
 
     async def _get(self, workspace: WorkspaceContext, conversation_id: uuid.UUID) -> Conversation:
         """A conversation the caller may see: their own, or any with read-all permission.

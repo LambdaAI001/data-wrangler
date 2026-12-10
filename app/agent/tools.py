@@ -1,5 +1,8 @@
 """The agent's tools: list_datasets, describe_dataset, run_python and ask_user.
 
+Code can keep a table for later questions with ``save_table`` (see
+app.services.saved_tables); the run's output says what was kept.
+
 Each data tool invocation emits a call event and a result event, and is recorded in
 ``trace`` so the assistant message can store exactly what ran. Tool failures are returned
 to the model as text (so it can fix its code); they never abort the run.
@@ -8,6 +11,7 @@ to the model as text (so it can fix its code); they never abort the run.
 options the user can pick, so it is neither shown as a step nor traced.
 """
 
+import dataclasses
 import json
 import time
 import uuid
@@ -18,17 +22,33 @@ import structlog
 from haystack.tools.tool import Tool
 from opentelemetry import trace
 
-from app.agent.datasets import AgentDataset, DatasetFiles
-from app.agent.events import ArtifactEvent, EmitEvent, ToolCallEvent, ToolResultEvent
+from app.agent.datasets import AgentDataset, DatasetFiles, TableNotSavedError, variable_for
+from app.agent.events import (
+    ArtifactEvent,
+    EmitEvent,
+    TableSavedEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from app.core.config import Settings
 from app.core.metrics import TOOL_CALLS, TOOL_DURATION
-from app.db.models import Artifact
-from app.executor import ArtifactFile, ExecutionSession
+from app.db.models import Artifact, SavedTable
+from app.executor import (
+    ArtifactFile,
+    ExecutionResult,
+    ExecutionSession,
+    SmallGroupRule,
+    TableFile,
+)
+from app.privacy.known_values import pii_columns
 
 logger = structlog.get_logger(__name__)
 _tracer = trace.get_tracer(__name__)
 
 RecordArtifact = Callable[[ArtifactFile], Awaitable[Artifact]]
+SaveTable = Callable[[TableFile, frozenset[uuid.UUID]], Awaitable[SavedTable]]
+"""Keeps a table for the conversation, given the datasets it was computed from; raises
+TableNotSavedError when it is refused."""
 
 ASK_USER = "ask_user"
 MAX_OPTIONS = 5
@@ -43,6 +63,13 @@ _NOT_REBUILT = (
     "fully rebuilt: some variables from earlier runs may be missing. Define again what you "
     "still need."
 )
+_HIDDEN = (
+    "Small groups: {count} values computed from fewer than {size} rows of data about people "
+    "were hidden (shown as NaN), to protect the people in them. Report them as too few to "
+    "show; never estimate or work them out from other figures."
+)
+_TABLES_NEED_SUCCESS = "Tables are saved only by runs that finish without an error."
+_NO_SAVING = "Tables cannot be saved here."
 _RESTARTED = (
     "Note: the Python session was restarted before this run (the previous run timed out or "
     "crashed). Variables from earlier runs are gone; the datasets are loaded again."
@@ -62,8 +89,14 @@ class AgentToolbox:
         record_artifact: RecordArtifact,
         emit: EmitEvent,
         settings: Settings,
+        save_table: SaveTable | None = None,
+        min_group_size: int = 0,
     ) -> None:
+        """``min_group_size`` > 0 hides aggregates over fewer rows of the datasets that hold
+        personal data (one row per person, claim or policy): see SmallGroupRule."""
         self._datasets = list(datasets)
+        self._save_table = save_table
+        self._min_group_size = min_group_size
         self._files = files
         self._session = session
         self._record_artifact = record_artifact
@@ -77,9 +110,9 @@ class AgentToolbox:
         self._code_runs: list[str] = []
         """The code that ran successfully, in order (replayed to resume an answer)."""
         self._pending_note: str | None = None
+        """Said with the next run's output (a resume that could not rebuild the session)."""
         self.clarification: dict[str, Any] | None = None
         """The question the model asked the user (``ask_user``), ending the turn."""
-        """Said with the next run's output (a resume that could not rebuild the session)."""
 
     def snapshot(self) -> dict[str, Any]:
         """The toolbox's progress, JSON-serialisable, for an answer's checkpoint."""
@@ -90,6 +123,7 @@ class AgentToolbox:
             "successful_code_runs": self.successful_code_runs,
             "code_runs": self._code_runs,
             "clarification": self.clarification,
+            "used_datasets": sorted(str(d) for d in self._files.used),
         }
 
     def restore(self, snapshot: dict[str, Any]) -> None:
@@ -99,6 +133,7 @@ class AgentToolbox:
         self.successful_code_runs = int(snapshot.get("successful_code_runs") or 0)
         self._code_runs = [str(code) for code in snapshot.get("code_runs") or []]
         self.clarification = snapshot.get("clarification")
+        self._files.used |= {uuid.UUID(d) for d in snapshot.get("used_datasets") or []}
 
     async def replay(self) -> bool:
         """Re-run the code that succeeded before, in order, to rebuild the session's
@@ -110,7 +145,7 @@ class AgentToolbox:
         timeout_s = self._settings.executor_timeout_s
         for code in self._code_runs:
             paths = await self._files.for_code(code, self._datasets)
-            result = await self._session.execute(code, paths, timeout_s)
+            result = await self._session.execute(code, paths, timeout_s, self._small_groups())
             if not result.ok:
                 logger.warning("agent_replay_failed", runs=len(self._code_runs))
                 self._pending_note = _NOT_REBUILT
@@ -278,6 +313,7 @@ class AgentToolbox:
                     "access": "sql() only (too large for a DataFrame)"
                     if d.large
                     else "DataFrame variable, or sql()",
+                    **(_saved_note(d) if d.saved else {}),
                 }
                 for d in self._datasets
             ],
@@ -288,9 +324,11 @@ class AgentToolbox:
         wanted = reference.strip()
         for dataset in self._datasets:
             if wanted in (dataset.variable, dataset.name):
-                notes = (
+                notes: dict[str, Any] = (
                     {"column_descriptions": dataset.column_notes} if dataset.column_notes else {}
                 )
+                if dataset.saved:
+                    notes.update(_saved_note(dataset))
                 return json.dumps(
                     {
                         "variable": dataset.variable,
@@ -306,7 +344,9 @@ class AgentToolbox:
 
     async def _run(self, code: str, call_id: str) -> str:
         paths = await self._files.for_code(code, self._datasets)
-        result = await self._session.execute(code, paths, self._settings.executor_timeout_s)
+        result = await self._session.execute(
+            code, paths, self._settings.executor_timeout_s, self._small_groups()
+        )
 
         created = []
         for file in result.artifacts:
@@ -328,6 +368,11 @@ class AgentToolbox:
         self._pending_note = None
         if result.note:
             sections.append(result.note)
+        # Before the output: a stored step keeps only the start of a long output.
+        if result.hidden_values:
+            sections.append(_HIDDEN.format(count=result.hidden_values, size=self._min_group_size))
+        if result.tables:
+            sections.append(await self._keep_tables(result, call_id))
         if result.stdout:
             suffix = "\n[output truncated]" if result.output_truncated else ""
             sections.append(f"Output:\n{result.stdout.rstrip()}{suffix}")
@@ -339,6 +384,89 @@ class AgentToolbox:
         self.successful_code_runs += 1
         self._code_runs.append(code)
         return "\n\n".join(sections) or "The code ran successfully and printed nothing."
+
+    def _small_groups(self) -> SmallGroupRule | None:
+        """The rule for this answer's runs: datasets with personal-data columns are about
+        people (a row per person, claim or policy)."""
+        if self._min_group_size <= 0:
+            return None
+        people = frozenset(d.variable for d in self._datasets if pii_columns(d.profile))
+        return SmallGroupRule(self._min_group_size, people) if people else None
+
+    async def _keep_tables(self, result: ExecutionResult, call_id: str) -> str:
+        """Store the tables a run saved; what happened, in words for the model.
+
+        Only successful runs keep tables: a run that failed may have saved half-made ones.
+        A kept table is not added to this answer's datasets (the code still has the
+        DataFrame it saved); later answers load it under its variable.
+        """
+        names = ", ".join(t.name for t in result.tables)
+        if not result.ok:
+            return f"Tables not saved ({names}): {_TABLES_NEED_SUCCESS}"
+        if self._save_table is None:
+            return f"Tables not saved ({names}): {_NO_SAVING}"
+        lines = []
+        for table in result.tables:
+            try:
+                saved = await self._save_table(table, frozenset(self._files.used))
+            except TableNotSavedError as exc:
+                lines.append(f"- {table.name}: not saved. {exc}")
+                continue
+            variable = self._kept(saved)
+            personal = (
+                f" Personal data columns (masked like any dataset's): "
+                f"{', '.join(saved.personal_data)}."
+                if saved.personal_data
+                else ""
+            )
+            lines.append(
+                f"- {table.name}: saved as {variable} ({saved.row_count:,} rows, "
+                f"{saved.column_count} columns) for later questions in this conversation."
+                + personal
+            )
+            await self._emit(
+                TableSavedEvent(
+                    call_id=call_id,
+                    table_id=saved.id,
+                    name=saved.name,
+                    variable=variable,
+                    rows=saved.row_count,
+                    columns=saved.column_count,
+                    personal_data=saved.personal_data,
+                )
+            )
+        return "Tables:\n" + "\n".join(lines)
+
+    def _kept(self, saved: SavedTable) -> str:
+        """The variable later answers will load ``saved`` as.
+
+        When it replaces a table this answer already lists, the listing points at the new
+        version: the old one's file is gone. (Code that already loaded the variable keeps
+        what it loaded.)
+        """
+        for index, view in enumerate(self._datasets):
+            if view.saved and view.name == saved.name:
+                self._datasets[index] = dataclasses.replace(
+                    view,
+                    id=saved.id,
+                    row_count=saved.row_count,
+                    column_count=saved.column_count,
+                    profile=saved.profile,
+                    parquet_key=saved.parquet_storage_key,
+                    description=saved.description,
+                    sources=frozenset(self._files.used),
+                )
+                self._files.forget(view.variable)
+                return view.variable
+        return variable_for(saved.name, {d.variable for d in self._datasets})
+
+
+def _saved_note(dataset: AgentDataset) -> dict[str, Any]:
+    """How a saved table is told apart from the user's own datasets."""
+    note: dict[str, Any] = {"saved_in_this_conversation": True}
+    if dataset.description:
+        note["description"] = dataset.description
+    return note
 
 
 def _truncate(text: str, limit: int) -> str:

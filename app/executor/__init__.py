@@ -10,7 +10,9 @@ from app.executor.base import (
     CodeExecutor,
     ExecutionResult,
     ExecutionSession,
+    SmallGroupRule,
     StatelessSession,
+    TableFile,
     stateless_session,
 )
 
@@ -19,6 +21,8 @@ __all__ = [
     "CodeExecutor",
     "ExecutionResult",
     "ExecutionSession",
+    "SmallGroupRule",
     "StatelessSession",
+    "TableFile",
     "stateless_session",
 ]

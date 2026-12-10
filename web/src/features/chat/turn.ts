@@ -265,13 +265,22 @@ export function stepMadeChart(step: Step, artifacts: readonly ArtifactRef[]): bo
   return unlinked && CHART_CODE.test(codeOf(step) ?? "");
 }
 
+/** "- claims_clean: saved as df_claims_clean (…)" lines of a run's output (app/agent/tools.py). */
+const SAVED_TABLE = /^- [a-z][a-z0-9_]*: saved as (df_\w+) /gm;
+
+/** The variables of the tables a step saved for later questions (`save_table`). */
+export function savedTablesOf(step: Step): string[] {
+  if (step.tool !== "run_python" || step.status !== "done" || !step.output) return [];
+  return Array.from(step.output.matchAll(SAVED_TABLE), (match) => match[1] ?? "").filter(Boolean);
+}
+
 export interface StepLabel {
   title: string;
   detail: string | null;
 }
 
 /** Human label for a step: "Looked up datasets", "Inspected sales.csv", "Ran code" (1.2 s). */
-export function describeStep(step: Step, madeChart = false): StepLabel {
+export function describeStep(step: Step, madeChart = false, savedTables: readonly string[] = []): StepLabel {
   const running = step.status === "running";
   const failed = step.status === "failed";
   const detail = step.durationMs !== undefined && !running ? formatDuration(step.durationMs) : null;
@@ -285,7 +294,10 @@ export function describeStep(step: Step, madeChart = false): StepLabel {
     case "run_python":
       if (running) return { title: "Running code", detail };
       if (failed) return { title: "Code hit an error", detail };
-      return { title: madeChart ? "Built a chart" : "Ran code", detail };
+      if (madeChart) return { title: "Built a chart", detail };
+      if (savedTables.length === 1) return { title: `Saved table ${savedTables[0]}`, detail };
+      if (savedTables.length > 1) return { title: `Saved ${savedTables.length} tables`, detail };
+      return { title: "Ran code", detail };
     default:
       return { title: running ? `Using ${step.tool}` : `Used ${step.tool}`, detail };
   }

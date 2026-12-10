@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 import pandas as pd
 
-from app.executor import ExecutionResult
+from app.executor import ExecutionResult, SmallGroupRule
 from app.executor.sandbox import SandboxExecutor
 
 # Each probe prints exactly one line: "ok" if the isolation held, else what leaked.
@@ -207,6 +207,42 @@ async def check_sessions(sandbox: SandboxExecutor, runs: int) -> tuple[str, str]
     return verdict(reused), leaks[0] if leaks else "ok"
 
 
+async def check_saved_tables(sandbox: SandboxExecutor) -> str:
+    """save_table works where the code's account owns the run directory, in a single run
+    and in a session, and the table comes back whole."""
+    code = "save_table(pd.DataFrame({'n': [1, 2, 3]}), 'numbers', 'check')"
+    single = await sandbox.execute(code, {}, timeout_s=30)
+    async with sandbox.session() as session:
+        in_session = await session.execute(code, {}, timeout_s=30)
+    for label, result in (("single run", single), ("session", in_session)):
+        if not result.ok:
+            return f"{label}: {result.error}"
+        if [(t.name, t.description) for t in result.tables] != [("numbers", "check")]:
+            return f"{label}: tables came back as {[t.name for t in result.tables]}"
+    return "ok"
+
+
+SMALL_GROUPS = """\
+people = pd.DataFrame({'g': ['a'] * 5 + ['b'], 'n': range(6)})
+people.attrs['bella_person_level'] = True  # as the runner marks a dataset about people
+means = people.groupby('g')['n'].mean()
+tree = sql("SELECT json_serialize_sql('SELECT 1') AS tree")['tree'][0]
+print('ok' if means.isna().tolist() == [False, True] and '"error":false' in tree else means)
+"""
+
+
+async def check_small_groups(sandbox: SandboxExecutor) -> str:
+    """Small groups are hidden in the sandbox, and the SQL parser the rule needs is there
+    with extension downloads off."""
+    rule = SmallGroupRule(5, frozenset({"people"}))
+    result = await sandbox.execute(SMALL_GROUPS, {}, timeout_s=30, small_groups=rule)
+    if not result.ok:
+        return str(result.error)
+    if result.hidden_values != 1:
+        return f"hid {result.hidden_values} values, not 1"
+    return result.stdout.strip() or "no output"
+
+
 async def main() -> int:
     url = os.environ.get("BELLA_SANDBOX_URL", "http://sandbox:8090")
     token = os.environ["BELLA_SANDBOX_TOKEN"]
@@ -245,6 +281,16 @@ async def main() -> int:
                 failures += not passed
                 total += 1
                 print(f"{'PASS' if passed else 'FAIL'}  {name}: {verdict}")
+        verdict = await check_saved_tables(sandbox)
+        passed = verdict == "ok"
+        failures += not passed
+        total += 1
+        print(f"{'PASS' if passed else 'FAIL'}  saved tables come back from runs: {verdict}")
+        verdict = await check_small_groups(sandbox)
+        passed = verdict == "ok"
+        failures += not passed
+        total += 1
+        print(f"{'PASS' if passed else 'FAIL'}  small groups are hidden: {verdict}")
     print(f"\n{total - failures}/{total} isolation checks passed")
     return 1 if failures else 0
 

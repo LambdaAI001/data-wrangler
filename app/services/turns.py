@@ -6,7 +6,7 @@ relays to the client. The outcome is always saved, as an answer or as an error.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import anyio
@@ -23,16 +23,17 @@ from app.agent.events import (
     PlanEvent,
     PrivacyEvent,
     ReviewEvent,
+    TableSavedEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
 from app.agent.follow_ups import FollowUpSuggester
-from app.agent.service import AgentOutcome, AgentService, Mode
+from app.agent.service import AgentOutcome, AgentService, KeepTable, Mode
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.metrics import LLM_COST, LLM_TOKENS, TURN_DURATION, TURNS
-from app.db.models import Artifact, Job, Message, MessageRole
-from app.executor import ArtifactFile
+from app.db.models import Artifact, Job, Message, MessageRole, SavedTable
+from app.executor import ArtifactFile, TableFile
 from app.infra.turn_events import TurnEvents
 from app.privacy.report import audit_details
 from app.repositories.artifacts import ArtifactRepository
@@ -41,6 +42,7 @@ from app.services.artifacts import ArtifactService
 from app.services.audit import AuditLog
 from app.services.conversations import Turn
 from app.services.follow_up_step import FollowUpStep
+from app.services.saved_tables import SavedTableStore
 from app.services.turn_checkpoints import TurnCheckpoints, discard_checkpoint
 from app.services.turn_loader import TurnLoader
 from app.services.turn_stop import StopCheck, answer_unless_stopped
@@ -67,8 +69,10 @@ class TurnRunner:
         settings: Settings,
         follow_ups: FollowUpSuggester | None = None,
         *,
+        tables: SavedTableStore | None = None,
         stop_poll_s: float = _STOP_POLL_S,
     ) -> None:
+        """``tables`` keeps the tables answers save (save_table); without it none are."""
         self._session_factory = session_factory
         self._follow_ups = (
             FollowUpStep(session_factory, follow_ups, settings)
@@ -80,6 +84,7 @@ class TurnRunner:
         self._events = events
         self._settings = settings
         self._stop_poll_s = stop_poll_s
+        self._tables = tables
 
     async def handle(self, job: Job) -> None:
         """Job handler: answer the turn named by the job, publishing its events."""
@@ -134,6 +139,8 @@ class TurnRunner:
         async def record_artifact(file: ArtifactFile) -> Artifact:
             return await self._artifacts.record(turn.workspace_id, turn.conversation_id, file)
 
+        keep_table = self._keep_table(turn)
+
         draft_open = False  # answer_delta sent and not yet reset
 
         async def emit(event: AgentEvent) -> None:
@@ -170,6 +177,10 @@ class TurnRunner:
                     glossary=turn.glossary,
                     cache_scope=str(turn.conversation_id),
                     checkpoints=checkpoints,
+                    saved_tables=turn.saved_tables,
+                    saved_sources=turn.saved_sources,
+                    keep_table=keep_table,
+                    min_group_size=turn.min_group_size,
                 )
 
             with anyio.fail_after(limit):
@@ -224,6 +235,25 @@ class TurnRunner:
             code, message = error or _UNEXPECTED
             await send("error", {"code": code, "message": message, "request_id": request_id})
         await send("done", {})
+
+    def _keep_table(self, turn: Turn) -> KeepTable | None:
+        tables = self._tables
+        if tables is None:
+            return None
+
+        async def keep(
+            table: TableFile, sources: frozenset[uuid.UUID], known: Mapping[str, str]
+        ) -> SavedTable:
+            return await tables.save(
+                table,
+                workspace_id=turn.workspace_id,
+                conversation_id=turn.conversation_id,
+                user_message_id=turn.user_message_id,
+                sources=sources,
+                known=known,
+            )
+
+        return keep
 
     async def _save(
         self, turn: Turn, outcome: AgentOutcome | None, error: tuple[str, str] | None
@@ -340,6 +370,16 @@ class TurnRunner:
                     "filename": event.filename,
                     "content_type": event.content_type,
                     "url": f"{self._settings.api_v1_prefix}/artifacts/{event.artifact_id}",
+                }
+            case TableSavedEvent():
+                return "table_saved", {
+                    "call_id": event.call_id,
+                    "table_id": str(event.table_id),
+                    "name": event.name,
+                    "variable": event.variable,
+                    "rows": event.rows,
+                    "columns": event.columns,
+                    "personal_data": event.personal_data,
                 }
             case AnswerDeltaEvent():
                 return "answer_delta", {"text": event.text}

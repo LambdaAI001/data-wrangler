@@ -68,9 +68,11 @@ async def test_runs_share_variables_and_datasets_travel_once(
         sent: list[list[str]] = []
         original = executor.execute_in_session
 
-        async def recording(session_id: str, code: str, datasets: Any, timeout_s: float) -> Any:
+        async def recording(
+            session_id: str, code: str, datasets: Any, timeout_s: float, rule: Any = None
+        ) -> Any:
             sent.append(list(datasets))
-            return await original(session_id, code, datasets, timeout_s)
+            return await original(session_id, code, datasets, timeout_s, rule)
 
         monkeypatch.setattr(executor, "execute_in_session", recording)
         async with executor.session() as session:

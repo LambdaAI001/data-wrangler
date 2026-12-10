@@ -1,10 +1,14 @@
 """Checking the files agent code produces before the API accepts them.
 
-Two kinds are allowed: matplotlib PNG charts, and interactive charts from
+Two kinds of chart are allowed: matplotlib PNGs, and interactive charts from
 ``show_chart(chart)`` (see runner.py), saved as self-contained Vega-Lite specs. The runner
 checks each spec, but agent code runs in the same process and could rewrite the files, and
 the sandbox is not trusted either, so the API checks again before storing one, and again
 before rendering one into an export.
+
+Tables saved with ``save_table`` are Parquet files. Here they are only checked for shape
+(name, size, Parquet framing); Bella then reads each one like an upload, which is the
+real check (app.services.saved_tables).
 """
 
 import json
@@ -13,6 +17,27 @@ from typing import Any
 
 PNG = "image/png"
 VEGALITE_CONTENT_TYPE = re.compile(r"^application/vnd\.vegalite\.v\d{1,2}\+json$")
+TABLE_NAME = re.compile(r"^[a-z][a-z0-9_]{0,59}$")
+"""What ``save_table`` names a table (the runner normalises the name it is given)."""
+TABLE_DESCRIPTION_CHARS = 300
+_PARQUET_MAGIC = b"PAR1"
+
+
+def table_filename(name: str) -> str:
+    """Where the runner writes a saved table, in the run's artifacts directory."""
+    return f"table_{name}.parquet"
+
+
+def is_parquet(data: bytes) -> bool:
+    """Whether ``data`` is framed like a Parquet file (magic bytes at both ends)."""
+    return len(data) > 2 * len(_PARQUET_MAGIC) and (
+        data.startswith(_PARQUET_MAGIC) and data.endswith(_PARQUET_MAGIC)
+    )
+
+
+def table_description(text: object) -> str:
+    """A saved table's description, on one line and capped."""
+    return " ".join(str(text).split())[:TABLE_DESCRIPTION_CHARS]
 
 
 def is_vegalite(content_type: str) -> bool:

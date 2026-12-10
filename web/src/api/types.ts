@@ -7,6 +7,8 @@ export interface Workspace {
   name: string;
   role: Role;
   monthly_token_budget: number | null;
+  /** Aggregates over fewer rows of data about people are hidden; null: the default. */
+  min_group_size: number | null;
   created_at: string;
 }
 
@@ -138,6 +140,7 @@ export interface PrivacyPolicy {
   engine: string;
   masked: MaskedEntity[];
   not_masked: string[];
+  min_group_size_default: number;
 }
 
 export interface PrivacyStats {

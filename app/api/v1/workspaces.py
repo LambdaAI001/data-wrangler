@@ -61,13 +61,16 @@ async def update_workspace(
     service: WorkspaceServiceDep,
     session: DbSession,
 ) -> WorkspaceRead:
-    """Rename the workspace or set its monthly token budget. Owners only."""
+    """Rename the workspace, set its monthly token budget, or set the smallest group of
+    people whose figures Bella may see (``min_group_size``). Owners only."""
     context = await service.context_for(user, workspace_id)
     workspace = await UsageService(session).update_workspace(
         context,
         name=payload.name,
         budget=payload.monthly_token_budget,
         set_budget="monthly_token_budget" in payload.model_fields_set,
+        min_group_size=payload.min_group_size,
+        set_min_group_size="min_group_size" in payload.model_fields_set,
     )
     return _workspace(workspace, context.role)
 
@@ -185,6 +188,7 @@ def _workspace(workspace: Workspace, role: WorkspaceRole) -> WorkspaceRead:
         name=workspace.name,
         role=role,
         monthly_token_budget=workspace.monthly_token_budget,
+        min_group_size=workspace.min_group_size,
         created_at=workspace.created_at,
     )
 

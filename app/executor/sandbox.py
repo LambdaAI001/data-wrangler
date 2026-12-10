@@ -14,8 +14,21 @@ import anyio
 import httpx
 import structlog
 
-from app.executor.artifacts import is_acceptable, is_vegalite
-from app.executor.base import ArtifactFile, ExecutionResult, ExecutionSession, StatelessSession
+from app.executor.artifacts import (
+    TABLE_NAME,
+    is_acceptable,
+    is_parquet,
+    is_vegalite,
+    table_description,
+)
+from app.executor.base import (
+    ArtifactFile,
+    ExecutionResult,
+    ExecutionSession,
+    SmallGroupRule,
+    StatelessSession,
+    TableFile,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -52,6 +65,8 @@ class SandboxExecutor:
         *,
         max_artifacts: int,
         max_artifact_bytes: int,
+        max_tables: int = 3,
+        max_table_bytes: int = 50 * 1024 * 1024,
         slots: int = 1,
         session_wait_s: float = 5.0,
     ) -> None:
@@ -62,16 +77,22 @@ class SandboxExecutor:
         self._token = token
         self._max_artifacts = max_artifacts
         self._max_artifact_bytes = max_artifact_bytes
+        self._max_tables = max_tables
+        self._max_table_bytes = max_table_bytes
 
     async def ping(self) -> None:
         response = await self._http.get(f"{self._url}/health")
         response.raise_for_status()
 
     async def execute(
-        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         async with self._slots:
-            return await self._run("/v1/execute", code, datasets, timeout_s)
+            return await self._run("/v1/execute", code, datasets, timeout_s, small_groups)
 
     @contextlib.asynccontextmanager
     async def session(self) -> AsyncIterator[ExecutionSession]:
@@ -113,20 +134,39 @@ class SandboxExecutor:
             logger.warning("sandbox_session_close_failed")
 
     async def execute_in_session(
-        self, session_id: str, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        session_id: str,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         """Run in a session; raises _SessionGoneError when the sandbox no longer has it."""
         async with self._slots:
-            return await self._run(f"/v1/sessions/{session_id}/execute", code, datasets, timeout_s)
+            return await self._run(
+                f"/v1/sessions/{session_id}/execute", code, datasets, timeout_s, small_groups
+            )
 
     def _auth(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
     async def _run(
-        self, path: str, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        path: str,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None,
     ) -> ExecutionResult:
         fields = {variable: f"dataset-{n}" for n, variable in enumerate(datasets)}
-        request = json.dumps({"code": code, "timeout_s": timeout_s, "datasets": fields})
+        request = json.dumps(
+            {
+                "code": code,
+                "timeout_s": timeout_s,
+                "datasets": fields,
+                "small_groups": small_groups.to_request() if small_groups else None,
+            }
+        )
         files = [(fields[v], Path(p)) for v, p in datasets.items()]
         return await self._send(path, request, files, timeout_s)
 
@@ -170,6 +210,8 @@ class SandboxExecutor:
             output_truncated=bool(report.get("output_truncated")),
             session_restarted=bool(report.get("session_restarted")),
             artifacts=self._artifacts(report.get("artifacts") or []),
+            tables=self._tables(report.get("tables") or []),
+            hidden_values=_count(report.get("hidden_values")),
         )
 
     def _artifacts(self, items: list[dict[str, str]]) -> list[ArtifactFile]:
@@ -187,6 +229,27 @@ class SandboxExecutor:
             filename = Path(str(item.get("filename", default))).name[:100] or default
             artifacts.append(ArtifactFile(filename, content_type, data))
         return artifacts
+
+    def _tables(self, items: list[dict[str, str]]) -> list[TableFile]:
+        """Saved tables, checked for shape only: Bella reads each like an upload."""
+        tables = []
+        for item in items[: self._max_tables]:
+            name = str(item.get("name", ""))
+            if not TABLE_NAME.match(name):
+                continue
+            try:
+                data = base64.b64decode(item.get("data_b64", ""), validate=True)
+            except (binascii.Error, ValueError, TypeError):
+                continue
+            if len(data) > self._max_table_bytes or not is_parquet(data):
+                continue
+            tables.append(TableFile(name, table_description(item.get("description", "")), data))
+        return tables
+
+
+def _count(value: object) -> int:
+    """A non-negative count from the sandbox, which is not trusted."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 class SandboxSession:
@@ -207,7 +270,11 @@ class SandboxSession:
         self._fallback: StatelessSession | None = None
 
     async def execute(
-        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         self._datasets.update(datasets)
         if self._fallback is None:
@@ -219,7 +286,7 @@ class SandboxSession:
                 new = {v: p for v, p in self._datasets.items() if v not in self._sent}
                 try:
                     result = await self._executor.execute_in_session(
-                        session_id, code, new, timeout_s
+                        session_id, code, new, timeout_s, small_groups
                     )
                 except _SessionGoneError:
                     logger.info("sandbox_session_lost")
@@ -230,7 +297,7 @@ class SandboxSession:
                     return dataclasses.replace(result, session_restarted=True)
                 return result
             self._fallback = StatelessSession(self._executor)
-        return await self._fallback.execute(code, dict(self._datasets), timeout_s)
+        return await self._fallback.execute(code, dict(self._datasets), timeout_s, small_groups)
 
     async def _open(self) -> str | None:
         self._id = await self._executor.open_session()

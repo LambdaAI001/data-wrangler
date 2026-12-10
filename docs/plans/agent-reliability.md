@@ -181,16 +181,105 @@ saved as interrupted, so the released job found it already answered.
   one" in place of related questions, with no verification badge (tested).
 - The system prompt now says to call `ask_user` instead of replying with a question.
 
-### 9. Derived tables that outlive an answer (review issue 1)
+### 9. Derived tables that outlive an answer (review issue 1) — done
 
 Let the agent save a cleaned table for the conversation, so follow-ups start from it.
 Saved tables go through the same privacy scan as uploaded datasets.
 
-### 10. Privacy: languages and small groups (review issue 5) — needs a decision
+Decisions (delegated to engineering):
 
-Name detection is English-only. Small groups in aggregated output can identify people.
-Suppressing small cells changes the numbers the model sees, which is a product and
-compliance decision. To be agreed before building.
+- **Scope: the conversation.** A saved table is the agent's working state for one line of
+  questioning, not a curated dataset; it is deleted with the conversation. Promoting one to
+  the workspace's datasets would be a separate, explicit user action (not built).
+- **Its own table (`saved_tables`), not a kind of dataset.** Datasets are listed, counted,
+  scoped and refreshed across the workspace; keeping derived tables apart means none of
+  that can expose them by accident.
+- **Deleted with any source dataset.** Each table records the datasets its answer's code
+  drew on (a saved table counts as its own sources). Deleting a dataset deletes the tables
+  made from it, so none keeps data its owner removed.
+- **Treated as an upload.** The Parquet the sandbox returns is checked for shape, then read
+  and rewritten by DuckDB (the ingestion path), profiled, and scanned: column names, values
+  (Presidio), and lineage, so a renamed copy of a name or ID column stays masked.
+- **Only successful runs save.** A run that failed may have saved half-made tables.
+- **Replacing by name**, each version under a new object key, so caches never serve a stale
+  copy; the old object is removed after the row points at the new one.
+- **Limits:** 3 tables per run, 50 MB each as Parquet, 20 per conversation.
+
+Checked by unit tests (runner, executors, sandbox client, toolbox, lineage), integration
+tests (real runner, Postgres and MinIO: lineage marks a renamed name column, follow-ups load
+the table, deletes cascade) and `scripts/check_sandbox.py` in the container.
+
+### 10. Privacy: languages and small groups (review issue 5) — done
+
+Name detection was English-only, and small groups in aggregated output could identify
+people. Still Presidio throughout.
+
+**Names in Swahili and Sheng.** A multilingual token-classification model runs next to
+spaCy on every text, as a Presidio `HuggingFaceNerRecognizer`; what either finds is masked.
+No language is guessed first: one sentence often mixes English and Swahili. Measured with
+`scripts/eval_name_detection.py` on 40 labelled sentences (`tests/privacy/data/names.jsonl`:
+Swahili, code-mixed, English, with sentences that hold no name), name characters masked:
+
+| Detector | All | Swahili | Mixed | English | False-positive chars | ms/sentence |
+|---|---|---|---|---|---|---|
+| spaCy `en_core_web_lg` (before) | 64% | 61% | 52% | 80% | — | 2 |
+| + DistilBERT MasakhaNER | 74% | 72% | 52% | 93% | 11 | 9 |
+| + XLM-R base MasakhaNER | 73% | 75% | 52% | 80% | 12 | 13 |
+| + GLiNER multi PII | 81% | 78% | 73% | 93% | 43 | 42 |
+| **+ AfroXLM-R large MasakhaNER 2.0** | **87%** | **89%** | **73%** | **93%** | **5** | 48 |
+
+Decisions (delegated to engineering):
+
+- **`masakhane/afroxlmr-large-ner-masakhaner-1.0_2.0`**: the best recall, and the fewest
+  false positives (none in Swahili). GLiNER found fewer names and masked 4x more non-names.
+- **Exported to ONNX and quantised to 8 bits** at image build time
+  (`scripts/export_name_model.py`, from a pinned revision), run by onnxruntime: 0.56 GB
+  instead of 2.1 GB, no torch (0.7 GB), loads in a second. Measured on the same sentences,
+  it loses nothing: 87.0% recall (Swahili 88.5%, mixed 72.6%, English 92.8%), 28/37 names
+  fully masked, 7 false-positive characters instead of 5, and about a third of the time
+  (~17 ms per sentence).
+- **Only the worker carries it.** The Dockerfile builds one image per service: `api` (no
+  models, no analysis libraries), `worker` (spaCy and the name model) and `sandbox` (the
+  libraries agent code uses, from the `sandbox` dependency group). Before, one 8 GB image
+  served all of them, so the sandbox, which runs untrusted code, held the models too.
+  `--build-arg NAME_MODEL=` builds a worker without it; `BELLA_PRIVACY_NAME_MODEL` points
+  at the exported directory.
+- **Fails closed**: if the model cannot load, the detector is unavailable and answers fail
+  with `privacy_unavailable`, as for spaCy.
+
+**Small groups.** Aggregates computed over fewer than *k* rows of data about people are
+hidden from the model (NaN), counted, and the model is told to report them as too few to
+show, never to estimate them.
+
+- **Which data is about people:** datasets and saved tables with personal-data columns
+  (their rows are people, claims or policies). Others are untouched.
+- **k = 5 by default** (`BELLA_PRIVACY_MIN_GROUP_SIZE`), the common floor in
+  statistical disclosure control; each workspace's owner can set 0–100 (Settings →
+  Privacy, or `PATCH /workspaces/{id}` with `min_group_size`; audited). Applies only with
+  privacy on.
+- **pandas:** loaded frames carry a mark that filters, selections, merges, joins and concat
+  keep. groupby aggregations, `value_counts`, `pivot_table`, `crosstab` and whole-frame
+  reductions on marked data hide values from fewer than *k* rows. Results are not marked
+  (they are about groups).
+- **SQL:** the query's syntax tree (DuckDB `json_serialize_sql`) decides. A top-level
+  aggregate gets `count(*)` added and small rows' aggregate columns hidden. Aggregates the
+  count would not describe are refused with a message the model can act on: in subqueries,
+  CTEs, UNIONs, windows, or with FILTER; so is anything but one SELECT. Row results are
+  marked for pandas.
+
+Known limits (it is a safeguard against accidental disclosure, not a security boundary):
+the code runs in the same process and could undo it; differencing between published
+figures (pivot margins, a total minus the visible groups) and `len()` of a filtered frame
+can still reveal a small group; there is no complementary suppression; min/max of a group
+of k can still show one person's value (dominance); `CASE` inside an aggregate can single
+out rows; a saved table whose code dropped every personal-data column is no longer treated
+as about people in later answers; rows stand in for people, so a group of five claims may
+be one person's.
+
+Checked by unit tests (runner: pandas and SQL; executors, sessions, sandbox; toolbox;
+rule parsing), integration tests (the workspace minimum through the API with the real
+runner; the default), web tests, and the image check (model loads offline in the
+container).
 
 ### 11. Method playbooks (review issue 9) — after phase 6
 
@@ -199,4 +288,4 @@ saves little; the remaining reason is focus. Do it only once evals guard prompt 
 
 ## Order and dependencies
 
-0 → 1 → 2 → 3 → 4 → 5 → 6, then 7 (needs 3), 8, 9 (needs 3), 10 (decision), 11 (needs 6).
+0 → 1 → 2 → 3 → 4 → 5 → 6, then 7 (needs 3), 8, 9 (needs 3), 10, 11 (needs 6).

@@ -198,8 +198,11 @@ class UsageService:
         name: str | None,
         budget: int | None,
         set_budget: bool,
+        min_group_size: int | None = None,
+        set_min_group_size: bool = False,
     ) -> Workspace:
-        """Rename the workspace and/or set (or clear, with None) its monthly budget."""
+        """Rename the workspace and/or set (or clear, with None) its monthly budget and its
+        minimum group size (None: the deployment's default)."""
         context.require(Permission.WORKSPACE_MANAGE)
         workspace = await self._session.get(Workspace, context.id)
         if workspace is None:
@@ -211,6 +214,9 @@ class UsageService:
         if set_budget and budget != workspace.monthly_token_budget:
             changes["monthly_token_budget"] = {"from": workspace.monthly_token_budget, "to": budget}
             workspace.monthly_token_budget = budget
+        if set_min_group_size and min_group_size != workspace.min_group_size:
+            changes["min_group_size"] = {"from": workspace.min_group_size, "to": min_group_size}
+            workspace.min_group_size = min_group_size
         if changes:
             AuditLog(self._session).record_for(
                 context, "workspace.updated", "workspace", context.id, changes

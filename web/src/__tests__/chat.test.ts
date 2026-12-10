@@ -7,6 +7,7 @@ import {
   isVerifiedMessage,
   newLiveTurn,
   NOTE_MAX_CHARS,
+  savedTablesOf,
   stepMadeChart,
   stepsFromMessage,
   timelineSummary,
@@ -162,6 +163,20 @@ describe("step labels", () => {
     [step({ tool: "web_search" }), false, "Used web_search"],
   ])("%#: %o -> %s", (s, chart, title) => {
     expect(describeStep(s, chart).title).toBe(title);
+  });
+
+  it("names the tables a step saved for later questions", () => {
+    const output =
+      "Tables:\n- claims_clean: saved as df_claims_clean (2 rows, 3 columns) for later questions.\n" +
+      "- totals: saved as df_totals_2 (4 rows, 2 columns) for later questions.\n- bad: not saved. Too large.";
+    const saved = step({ output });
+
+    expect(savedTablesOf(saved)).toEqual(["df_claims_clean", "df_totals_2"]);
+    expect(describeStep(saved, false, savedTablesOf(saved)).title).toBe("Saved 2 tables");
+    expect(describeStep(saved, false, ["df_x"]).title).toBe("Saved table df_x");
+    expect(describeStep(saved, true, ["df_x"]).title).toBe("Built a chart");
+    expect(savedTablesOf(step({ output: "Output:\nsaved as df_x (no)" }))).toEqual([]);
+    expect(savedTablesOf(step({ output, status: "failed" }))).toEqual([]);
   });
 
   it("shows the duration once a step has finished", () => {

@@ -117,3 +117,4 @@ async def test_privacy_policy_lists_what_is_masked(live: LiveApp) -> None:
     assert "Kenyan national ID numbers" in labels
     assert "Policy numbers" in labels
     assert policy["not_masked"] == ["Dates", "Locations", "Amounts", "Nationality"]
+    assert policy["min_group_size_default"] == live.settings.privacy_min_group_size

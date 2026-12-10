@@ -30,8 +30,20 @@ import structlog
 
 from app.core.config import Settings
 from app.executor.accounts import PURGE_SCRIPT, RunAs, hand_over
-from app.executor.artifacts import is_acceptable
-from app.executor.base import ArtifactFile, ExecutionResult, ExecutionSession
+from app.executor.artifacts import (
+    TABLE_NAME,
+    is_acceptable,
+    is_parquet,
+    table_description,
+    table_filename,
+)
+from app.executor.base import (
+    ArtifactFile,
+    ExecutionResult,
+    ExecutionSession,
+    SmallGroupRule,
+    TableFile,
+)
 from app.executor.font_cache import FontCache
 
 logger = structlog.get_logger(__name__)
@@ -53,6 +65,10 @@ class ExecutorLimits:
     """Rows of data an interactive (Vega-Lite) chart may embed; the code must aggregate."""
     session_cpu_seconds: int = 1_800
     """CPU time a session process may use over all its runs (each run is limited too)."""
+    max_tables: int = 3
+    """Tables one run may save with ``save_table``."""
+    max_table_bytes: int = 50 * 1024 * 1024
+    """The largest saved table, as Parquet."""
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "ExecutorLimits":
@@ -62,6 +78,8 @@ class ExecutorLimits:
             max_artifacts=settings.executor_max_artifacts,
             max_artifact_bytes=settings.executor_max_artifact_bytes,
             eager_load_max_bytes=settings.executor_eager_load_max_bytes,
+            max_tables=settings.executor_max_tables,
+            max_table_bytes=settings.executor_max_table_bytes,
         )
 
 
@@ -107,20 +125,28 @@ class SubprocessExecutor:
         self._fonts = FontCache(python)
 
     async def execute(
-        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         # subprocess.run in a worker thread (rather than asyncio subprocesses) works on every
         # event loop, including the selector loop uvicorn uses on Windows with --reload.
         return await anyio.to_thread.run_sync(
-            functools.partial(self._execute_blocking, code, dict(datasets), timeout_s)
+            functools.partial(self._execute_blocking, code, dict(datasets), timeout_s, small_groups)
         )
 
     def _execute_blocking(
-        self, code: str, datasets: dict[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: dict[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None,
     ) -> ExecutionResult:
         runner = self._take_spare() or self._start_runner()
         try:
-            return self._run(runner, code, datasets, timeout_s)
+            return self._run(runner, code, datasets, timeout_s, small_groups)
         finally:
             _stop(runner)
             self.purge()
@@ -187,7 +213,12 @@ class SubprocessExecutor:
         return _Runner(workdir, process, log)
 
     def _run(
-        self, runner: _Runner, code: str, datasets: dict[str, Path], timeout_s: float
+        self,
+        runner: _Runner,
+        code: str,
+        datasets: dict[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None,
     ) -> ExecutionResult:
         artifacts_dir = runner.workdir / "artifacts"
         result_path = runner.workdir / "result.json"
@@ -195,6 +226,7 @@ class SubprocessExecutor:
             **self._runner_settings(),
             "code": code,
             "datasets": _paths(datasets),
+            "small_groups": small_groups.to_request() if small_groups else None,
             "artifacts_dir": str(artifacts_dir),
             "result_path": str(result_path),
             "cpu_seconds": _cpu_seconds(timeout_s),
@@ -218,7 +250,9 @@ class SubprocessExecutor:
             stdout=report["stdout"],
             error=report["error"],
             artifacts=self._collect_artifacts(artifacts_dir, report["artifacts"]),
+            tables=self._collect_tables(artifacts_dir, report.get("tables") or []),
             output_truncated=report["output_truncated"],
+            hidden_values=_count(report.get("hidden_values")),
         )
 
     def _runner_settings(self) -> dict[str, Any]:
@@ -230,6 +264,8 @@ class SubprocessExecutor:
             "max_artifact_bytes": self._limits.max_artifact_bytes,
             "max_chart_rows": self._limits.max_chart_rows,
             "eager_load_max_bytes": self._limits.eager_load_max_bytes,
+            "max_tables": self._limits.max_tables,
+            "max_table_bytes": self._limits.max_table_bytes,
         }
 
     @property
@@ -298,6 +334,27 @@ class SubprocessExecutor:
             artifacts.append(ArtifactFile(name, content_type, data))
         return artifacts
 
+    def _collect_tables(self, directory: Path, items: list[dict[str, str]]) -> list[TableFile]:
+        """The tables the run saved. The file name follows from the table's name, so the
+        report cannot point anywhere else."""
+        tables = []
+        for item in items[: self._limits.max_tables]:
+            name = str(item.get("name", ""))
+            path = directory / table_filename(name)
+            if (
+                not TABLE_NAME.match(name)
+                or not path.is_file()
+                or path.stat().st_size > self._limits.max_table_bytes
+            ):
+                logger.warning("executor_table_skipped", table=name[:60])
+                continue
+            data = path.read_bytes()
+            if not is_parquet(data):
+                logger.warning("executor_table_rejected", table=name)
+                continue
+            tables.append(TableFile(name, table_description(item.get("description", "")), data))
+        return tables
+
     @staticmethod
     def _child_env(workdir: Path) -> dict[str, str]:
         env = {key: os.environ[key] for key in _PASSTHROUGH_ENV if key in os.environ}
@@ -355,14 +412,22 @@ class SubprocessSession:
         self._lock = threading.Lock()
 
     async def execute(
-        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         return await anyio.to_thread.run_sync(
-            functools.partial(self._execute_blocking, code, dict(datasets), timeout_s)
+            functools.partial(self._execute_blocking, code, dict(datasets), timeout_s, small_groups)
         )
 
     def _execute_blocking(
-        self, code: str, datasets: dict[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: dict[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None,
     ) -> ExecutionResult:
         with self._lock:
             if self._closed:
@@ -382,6 +447,7 @@ class SubprocessSession:
                 "id": run_id,
                 "code": code,
                 "datasets": _paths(new),
+                "small_groups": small_groups.to_request() if small_groups else None,
                 "artifacts_dir": str(artifacts_dir),
                 "result_path": str(result_path),
                 "cpu_seconds": _cpu_seconds(timeout_s),
@@ -491,6 +557,11 @@ def _read_lines(runner: _Runner) -> None:
                 runner.lines.put(raw.decode("utf-8", "replace").strip())
     with contextlib.suppress(queue.Full):  # flooded: the run times out instead
         runner.lines.put_nowait(None)
+
+
+def _count(value: object) -> int:
+    """A non-negative count from a report the code could have tampered with."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def _paths(datasets: Mapping[str, Path]) -> dict[str, str]:

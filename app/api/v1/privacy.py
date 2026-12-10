@@ -35,6 +35,7 @@ async def get_privacy_policy(_: CurrentWorkspace, settings: SettingsDep) -> Priv
             MaskedEntityRead(type=e.type, label=e.label, example=e.example) for e in MASKED_ENTITIES
         ],
         not_masked=list(NOT_MASKED),
+        min_group_size_default=settings.privacy_min_group_size,
     )
 
 

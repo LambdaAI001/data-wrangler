@@ -23,8 +23,8 @@ caller runs without a session.
 
 Run requests are multipart forms: a ``request`` field, JSON ``{"code", "timeout_s",
 "datasets": {variable: file field name}}``, plus one file field per dataset (Parquet).
-Responses are the ExecutionResult as JSON, artifacts base64-encoded. Every request needs
-the bearer token.
+Responses are the ExecutionResult as JSON, artifacts and saved tables base64-encoded.
+Every request needs the bearer token.
 """
 
 import base64
@@ -55,7 +55,7 @@ from starlette.routing import Route
 
 from app.core.logging import configure_logging
 from app.executor.accounts import RunAs
-from app.executor.base import ExecutionResult
+from app.executor.base import ExecutionResult, SmallGroupRule
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor, SubprocessSession
 
 logger = structlog.get_logger(__name__)
@@ -85,6 +85,9 @@ class SandboxSettings(BaseSettings):
     max_artifact_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
     max_chart_rows: int = Field(default=5_000, ge=1)
     """Rows of data an interactive (Vega-Lite) chart may embed."""
+    max_tables: int = Field(default=3, ge=0)
+    """Tables one run may save (save_table). Workers must use the same value."""
+    max_table_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
     max_request_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
     log_level: str = "INFO"
     log_json: bool = True
@@ -129,6 +132,7 @@ class _Run:
     timeout_s: float
     fields: dict[str, str]
     form: FormData
+    small_groups: SmallGroupRule | None = None
 
 
 def create_app(settings: SandboxSettings | None = None) -> Starlette:
@@ -142,6 +146,8 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
         max_artifacts=settings.max_artifacts,
         max_artifact_bytes=settings.max_artifact_bytes,
         max_chart_rows=settings.max_chart_rows,
+        max_tables=settings.max_tables,
+        max_table_bytes=settings.max_table_bytes,
     )
     executors = [
         SubprocessExecutor(
@@ -177,11 +183,12 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
             code = str(payload["code"])
             timeout_s = min(float(payload["timeout_s"]), settings.max_timeout_s)
             fields = {str(k): str(v) for k, v in dict(payload.get("datasets", {})).items()}
+            small_groups = SmallGroupRule.from_request(payload.get("small_groups"))
         except (KeyError, ValueError, TypeError, ValidationError):
             return _error(400, "bad_request")
         if not all(variable.isidentifier() for variable in fields):
             return _error(400, "bad_request")
-        return _Run(code, timeout_s, fields, form)
+        return _Run(code, timeout_s, fields, form, small_groups)
 
     async def save_uploads(run: _Run, directory: Path, first: int) -> dict[str, Path] | None:
         """Write the run's dataset files into ``directory``; None if one is missing."""
@@ -216,7 +223,7 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
                     return _error(400, "bad_request")
                 # The code's account must be able to read the inputs; no other account can.
                 await anyio.to_thread.run_sync(_share_with, staging, executor.run_as)
-                result = await executor.execute(run.code, datasets, run.timeout_s)
+                result = await executor.execute(run.code, datasets, run.timeout_s, run.small_groups)
             finally:
                 free.append(executor)
                 await _remove(staging)
@@ -290,7 +297,9 @@ def create_app(settings: SandboxSettings | None = None) -> Starlette:
             entry.uploads += len(datasets)
             await anyio.to_thread.run_sync(_share_with, entry.staging, entry.executor.run_as)
             async with runs:
-                result = await entry.session.execute(run.code, datasets, run.timeout_s)
+                result = await entry.session.execute(
+                    run.code, datasets, run.timeout_s, run.small_groups
+                )
             entry.last_used = time.monotonic()
         logger.info(
             "sandbox_session_executed",
@@ -412,6 +421,7 @@ def _serialise(result: ExecutionResult) -> dict[str, Any]:
         "timed_out": result.timed_out,
         "output_truncated": result.output_truncated,
         "session_restarted": result.session_restarted,
+        "hidden_values": result.hidden_values,
         "artifacts": [
             {
                 "filename": a.filename,
@@ -419,6 +429,14 @@ def _serialise(result: ExecutionResult) -> dict[str, Any]:
                 "data_b64": base64.b64encode(a.data).decode("ascii"),
             }
             for a in result.artifacts
+        ],
+        "tables": [
+            {
+                "name": t.name,
+                "description": t.description,
+                "data_b64": base64.b64encode(t.data).decode("ascii"),
+            }
+            for t in result.tables
         ],
     }
 

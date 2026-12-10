@@ -15,14 +15,26 @@ class WorkspaceRead(BaseModel):
     name: str
     role: WorkspaceRole
     monthly_token_budget: int | None = None
+    min_group_size: int | None = Field(
+        default=None,
+        description="Aggregates over fewer rows than this of data about people are hidden; "
+        "0 turns this off. None: the deployment's default.",
+    )
     created_at: datetime
 
 
 class WorkspaceUpdate(BaseModel):
-    """Only the fields sent are changed; send ``monthly_token_budget: null`` to remove it."""
+    """Only the fields sent are changed; send ``monthly_token_budget: null`` to remove it,
+    or ``min_group_size: null`` to go back to the deployment's default."""
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
     monthly_token_budget: int | None = Field(default=None, ge=0)
+    min_group_size: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Hide aggregates over fewer rows than this of data about people (0: off).",
+    )
 
 
 class MeRead(BaseModel):

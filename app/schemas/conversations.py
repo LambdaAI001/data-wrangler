@@ -119,3 +119,28 @@ class ConversationList(BaseModel):
 
 class ConversationDetail(ConversationRead):
     messages: list[MessageRead]
+
+
+class SavedTableRead(BaseModel):
+    """A table Bella kept for later questions in the conversation (``save_table``)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str = Field(description="Later answers load it as df_<name>.")
+    description: str
+    row_count: int
+    column_count: int
+    columns: list[str] = Field(default_factory=list)
+    personal_data: list[str] = Field(
+        description="Personal data types found in its columns (masked before the model sees them)."
+    )
+    user_message_id: uuid.UUID | None = Field(
+        description="The question whose answer saved (or last replaced) it."
+    )
+    created_at: datetime
+    updated_at: datetime
+
+
+class SavedTableList(BaseModel):
+    items: list[SavedTableRead]

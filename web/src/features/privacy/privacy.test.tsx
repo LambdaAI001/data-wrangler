@@ -19,6 +19,7 @@ const POLICY: PrivacyPolicy = {
   engine: "Presidio",
   masked: [{ type: "PERSON", label: "Names", example: "Jane Wanjiru" }],
   not_masked: ["Dates"],
+  min_group_size_default: 5,
 };
 
 function wrap(ui: ReactNode) {

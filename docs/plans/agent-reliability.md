@@ -281,10 +281,28 @@ rule parsing), integration tests (the workspace minimum through the API with the
 runner; the default), web tests, and the image check (model loads offline in the
 container).
 
-### 11. Method playbooks (review issue 9) — after phase 6
+### 11. Method playbooks (review issue 9) — measured: not needed
 
-With caching, the long system prompt costs about a tenth on repeat steps, so splitting it
-saves little; the remaining reason is focus. Do it only once evals guard prompt changes.
+The idea: detailed step-by-step guides per analysis method, loaded only when a question
+needs one. With caching, splitting the prompt saves little; the only reason was answer
+quality, so it was measured first.
+
+Baseline (2026-12-10, gemini-4-hydrogen): the 15 eval questions that test a method:
+significance tests, confounders, trend-adjusted impact, survival with censoring,
+forecasting, elasticity, Simpson's paradox, segmentation, anomalies, joins. **15 of 15
+correct.** Two were first scored as failures by broken checks, now fixed and tested
+(`tests/test_eval_cases.py`): an elasticity of 1.278 did not match a pattern that wanted
+two decimals, and a correct "significant" answer was failed for saying, correctly, that
+one department's difference on its own was not significant. The significance cases now
+judge the headline, not every caveat. The answers were senior-grade: confidence
+intervals, controls, robustness checks, residual diagnostics and causal caveats.
+
+Decision: **no playbooks.** The short method guide in the system prompt is enough for
+this model, and playbooks would add a step and a prompt to maintain for no measured gain.
+Revisit if a cheaper model is adopted or the weekly evals show method failures.
+
+Seen in the run, for later: the forecast took 15 steps and 312k prompt tokens (median 7
+steps, ~60k), and 5 of 15 answers were sent back once for figures they had not printed.
 
 ## Order and dependencies
 

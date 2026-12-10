@@ -122,6 +122,34 @@ def test_score_reports_every_problem() -> None:
     assert len(bad.problems) == 3  # unverified, wrong number, invented currency
 
 
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("elasticity of -1.278 (95% CI: -1.355 to -1.202)", True),
+        ("an elasticity of -1.3, so demand is elastic", True),
+        ("elasticity is -1.25", True),
+        ("elasticity is -1.33", False),
+        ("elasticity is -11.27", False),
+        ("elasticity is -1.2", False),
+    ],
+)
+def test_the_elasticity_is_found_at_any_precision(text: str, found: bool) -> None:
+    assert score(_case("retail-price-elasticity"), text, verified=True, charts=0).passed is found
+
+
+@pytest.mark.parametrize("case_id", ["hr-overtime-significance", "marketing-ab-test-significance"])
+def test_significance_cases_judge_the_headline_not_every_caveat(case_id: str) -> None:
+    case = _case(case_id)
+    caveat = (
+        "Yes: the difference is statistically significant (p < 0.001).\n\n"
+        "In Sales alone the difference is not statistically significant (p = 0.22)."
+    )
+    denial = "No: the difference is not statistically significant (p = 0.31).\n\nDetails."
+
+    assert not any("forbidden" in p for p in score(case, caveat, verified=True, charts=0).problems)
+    assert any("forbidden" in p for p in score(case, denial, verified=True, charts=0).problems)
+
+
 def test_interactive_chart_case_needs_a_vegalite_chart() -> None:
     case = _case("interactive-bar-chart")
     answer = "West had the highest 2023 sales: 1,609."

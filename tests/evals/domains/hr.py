@@ -88,7 +88,9 @@ CASES: tuple[EvalCase, ...] = (
         datasets=(EMPLOYEES,),
         expect=(Expect(23.01, rel_tol=0.01), Expect(11.85, rel_tol=0.01)),
         must_include=(r"significan",),
-        must_not_include=(r"not (statistically )?significant",),
+        # The headline must not deny significance; a caveat further down about one
+        # subgroup (correctly "not significant") is fine.
+        must_not_include=(r"\A[^\n]*\b(not|no) (statistically )?significant",),
     ),
     EvalCase(
         id="hr-tenure-of-leavers",

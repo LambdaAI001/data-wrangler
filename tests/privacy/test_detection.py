@@ -161,3 +161,13 @@ def test_claim_amounts_are_not_taken_for_claim_numbers(detector: PiiDetector) ->
         "Total claims were 1,200,000 KES; claims_kes 150000 for the largest claim, KES 90000 next."
     )
     assert _found(detector, text) == []
+
+
+def test_numbers_do_not_flood_the_log(
+    detector: PiiDetector, caplog: pytest.LogCaptureFixture
+) -> None:
+    # spaCy labels counts and percentages; each one used to log "not mapped" warnings.
+    with caplog.at_level("WARNING", logger="presidio-analyzer"):
+        detector.detect("38.2% of 1,309 passengers survived; 500 of them, 3 times more.")
+
+    assert not [r for r in caplog.records if "not mapped" in r.getMessage()]

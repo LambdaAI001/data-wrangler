@@ -42,6 +42,8 @@ from app.agent.glossary import GlossaryEntry, glossary_context, with_glossary
 from app.agent.history import HistoryMessage, earlier_answers, history_messages
 from app.agent.llm.adapter import CACHE_KEY, cache_key
 from app.agent.prompts import (
+    CUT_OFF_NOTE,
+    CUT_OFF_PROMPT,
     MAX_STEPS_ANSWER,
     RESUMED_NOTE,
     SYSTEM_PROMPT,
@@ -50,7 +52,7 @@ from app.agent.prompts import (
 )
 from app.agent.streaming import AnswerStream
 from app.agent.tools import ASK_USER, AgentToolbox, RecordArtifact, SaveTable
-from app.agent.usage import TokenUsage
+from app.agent.usage import TokenUsage, add_usage
 from app.agent.wrap_up import write_up_partial
 from app.core.config import Settings
 from app.core.errors import ServiceUnavailableError
@@ -64,6 +66,10 @@ from app.privacy.session import PrivacySession
 logger = structlog.get_logger(__name__)
 
 _MAX_STEPS = "max_agent_steps"
+_CUT_OFF = "length"
+"""The Agent's exit reason when the model's last reply hit the output limit."""
+_CUT_OFF_MAX_TOKENS = 32_768
+"""The most output a cut-off answer is given when asked again (twice the setting)."""
 
 KeepTable = Callable[[TableFile, frozenset[uuid.UUID], Mapping[str, str]], Awaitable[SavedTable]]
 """Stores a table the code saved: given the datasets it came from and the values of their
@@ -325,6 +331,8 @@ class AgentService:
             await stream.reset()
         else:
             answer = (last.text or "").strip()
+            if result.get("exit_reason") == _CUT_OFF:
+                answer += CUT_OFF_NOTE
         figure_check = (
             FigureCheck()  # a question states no findings
             if clarification is not None
@@ -482,6 +490,34 @@ class AgentService:
         return session
 
     async def _run(
+        self,
+        agent: Agent,
+        messages: list[ChatMessage],
+        stream: AnswerStream,
+        generation_kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Run the agent; an answer cut off by the output limit is asked for again once.
+
+        Thinking models count their reasoning towards the limit, so a long answer can stop
+        after a few words. The retry has twice the room and the results so far; its usage
+        includes the cut-off attempt's. If it is cut off too, the caller marks the answer.
+        """
+        result = await self._attempt(agent, messages, stream, generation_kwargs)
+        if result.get("exit_reason") != _CUT_OFF:
+            return result
+        limit = int(generation_kwargs.get("max_tokens") or self._settings.llm_max_tokens)
+        logger.warning("agent_answer_cut_off", max_tokens=limit)
+        await stream.reset()  # the fragment was streamed; the full answer replaces it
+        # The conversation so far, without the cut-off reply.
+        kept = [m for m in result["messages"] if not m.is_from(ChatRole.SYSTEM)][:-1]
+        roomier = {**generation_kwargs, "max_tokens": min(2 * limit, _CUT_OFF_MAX_TOKENS)}
+        retry = await self._attempt(
+            agent, [*kept, ChatMessage.from_user(CUT_OFF_PROMPT)], stream, roomier
+        )
+        retry["token_usage"] = add_usage(result.get("token_usage"), retry.get("token_usage"))
+        return retry
+
+    async def _attempt(
         self,
         agent: Agent,
         messages: list[ChatMessage],

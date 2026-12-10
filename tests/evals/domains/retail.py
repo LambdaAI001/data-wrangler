@@ -44,7 +44,8 @@ CASES: tuple[EvalCase, ...] = (
         level="senior",
         question="Estimate the price elasticity of demand for Product X.",
         datasets=(PRICES,),
-        must_include=(r"elastic", r"1\.(2[5-9]|3[0-2]?)\b"),
+        # |elasticity| 1.25-1.32, at any precision ("1.278" counts).
+        must_include=(r"elastic", r"(?<![\d.])1\.(2[5-9]|3[0-2])\d*|(?<![\d.])1\.3(?!\d)"),
     ),
     EvalCase(
         id="retail-most-price-sensitive",

@@ -12,7 +12,7 @@ from haystack import component
 from haystack.dataclasses import ChatMessage, ToolCall
 
 from app.db.models import Dataset, DatasetStatus
-from app.executor import ExecutionResult, ExecutionSession
+from app.executor import ExecutionResult, ExecutionSession, SmallGroupRule
 from app.infra.storage import AsyncReadable
 
 
@@ -21,6 +21,7 @@ class FakeStorage:
         self.objects: dict[str, bytes] = {}
         self.content_types: dict[str, str] = {}
         self.fail_on_upload_file = False
+        self.downloads: list[str] = []
 
     async def upload_stream(self, key: str, source: AsyncReadable, content_type: str) -> None:
         chunks = []
@@ -40,6 +41,7 @@ class FakeStorage:
         self.content_types[key] = content_type
 
     async def download_file(self, key: str, path: Path) -> None:
+        self.downloads.append(key)
         await anyio.Path(path).write_bytes(self.objects[key])
 
     async def stream(self, key: str) -> AsyncIterator[bytes]:
@@ -137,6 +139,11 @@ class FakeDatasetRecords:
     async def delete(self, dataset: Dataset) -> None:
         self.rows.pop(dataset.id, None)
 
+    async def delete_saved_tables_from(
+        self, workspace_id: uuid.UUID, dataset_id: uuid.UUID
+    ) -> Sequence[str]:
+        return []
+
 
 @component
 class ScriptedChatGenerator:
@@ -195,13 +202,19 @@ class FakeExecutor:
     def __init__(self, *results: ExecutionResult) -> None:
         self._results = list(results)
         self.calls: list[tuple[str, dict[str, Path]]] = []
+        self.rules: list[SmallGroupRule | None] = []
         self.sessions_opened = 0
         self.sessions_closed = 0
 
     async def execute(
-        self, code: str, datasets: Mapping[str, Path], timeout_s: float
+        self,
+        code: str,
+        datasets: Mapping[str, Path],
+        timeout_s: float,
+        small_groups: SmallGroupRule | None = None,
     ) -> ExecutionResult:
         self.calls.append((code, dict(datasets)))
+        self.rules.append(small_groups)
         return self._results.pop(0) if self._results else ExecutionResult(stdout="")
 
     @contextlib.asynccontextmanager

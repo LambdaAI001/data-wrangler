@@ -140,6 +140,18 @@ Bella runs on any of five providers, chosen per job in `.env` (see `.env.example
   answer and nothing settles it, Bella asks instead of guessing (the `ask_user` tool). The
   question ends the turn and comes with options the user can pick with one click (saved
   as `clarification` on the message; no figure check, review or suggestions apply).
+- **Saved tables:** when Bella builds a table worth coming back to (cleaned, joined or
+  reshaped data), its code keeps it with `save_table(df, name, description)`. Later
+  questions in the conversation load it as `df_<name>` instead of repeating the work.
+  A saved table is treated like an upload: it's read and rewritten, profiled, and scanned
+  for personal data by column name, by value (Presidio) and by lineage (a column holding
+  a personal-data column's values keeps its type, whatever it's now called). It belongs
+  to its conversation and is deleted with it, and with any dataset it was computed from.
+  Each run saves up to `BELLA_EXECUTOR_MAX_TABLES` tables of at most
+  `BELLA_EXECUTOR_MAX_TABLE_BYTES`; a conversation keeps up to
+  `BELLA_AGENT_SAVED_TABLES_MAX` (0 turns saving off). They stream as `table_saved`
+  events; `GET /api/v1/conversations/{id}/tables` lists them and the conversation's
+  creator can delete one.
 - **Workspace glossary** (the Glossary page; `/api/v1/glossary`) and **column
   descriptions** (on a dataset's page; `PUT /api/v1/datasets/{id}/column-notes`): how the
   organisation defines its terms and what columns mean. Members, admins and owners edit
@@ -188,9 +200,30 @@ real values in its code and answers, so the provider never receives them.
 - **Evidence:** each answer stores counts by type (never values) and each tool output as
   the model saw it; a `privacy.masked` audit event is written per answer, and
   `GET /api/v1/privacy/stats` totals them for workspace admins.
+- **Names in Swahili and Sheng:** a multilingual model
+  (`masakhane/afroxlmr-large-ner-masakhaner-1.0_2.0`) runs next to spaCy on every text and
+  what either finds is masked; it finds 87% of name characters in our test sentences
+  against spaCy's 64% (`scripts/eval_name_detection.py`). The worker image builds it in,
+  exported to 8-bit ONNX (`scripts/export_name_model.py`): about 0.6 GB on disk and in
+  memory, run by onnxruntime without torch. Build with `--build-arg NAME_MODEL=` to leave it
+  out. Outside Docker, export it once and set `BELLA_PRIVACY_NAME_MODEL` to the directory.
+- **Small groups:** figures computed from fewer than 5 rows of data about people (datasets
+  with personal-data columns) are hidden from the model, in pandas and in `sql()`, and it
+  is told to report them as too few to show. Workspace owners can change the minimum in
+  Settings → Privacy (0 turns it off). A safeguard against accidental disclosure, not a
+  security boundary: see `docs/plans/agent-reliability.md` (phase 10) for its limits.
 - **Settings:** `BELLA_PRIVACY_ENABLED` (default on), `BELLA_PRIVACY_SPACY_MODEL`,
-  `BELLA_PRIVACY_SCORE_THRESHOLD`. The model adds about 0.7 GB to the image and about
-  0.5 GB to each worker's memory.
+  `BELLA_PRIVACY_SCORE_THRESHOLD`, `BELLA_PRIVACY_NAME_MODEL`,
+  `BELLA_PRIVACY_MIN_GROUP_SIZE` (default 5). spaCy adds about 0.4 GB to the worker image
+  and about 0.5 GB to each worker's memory.
+
+### Images
+
+One `Dockerfile` builds a separate image per service, each with only what it runs
+(`docker compose` picks the target): `api` (also runs migrations; no models, no analysis
+libraries), `worker` (the privacy models) and `sandbox` (its server and the libraries agent
+code uses; no models or LLM clients). The sandbox's packages are the
+`sandbox` dependency group in `pyproject.toml`: add a library there for agent code to use.
 
 ### Export and administration
 

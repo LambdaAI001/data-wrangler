@@ -69,6 +69,11 @@ class PrivacyVault:
         """Every value masked so far, in the order first seen."""
         return list(self._by_value.values())
 
+    @property
+    def known_entities(self) -> dict[str, str]:
+        """Each value of the answer's personal-data columns -> its entity type."""
+        return {value: known.entity for value, known in self._known.items()}
+
     def add_known(self, values: Mapping[str, KnownValue]) -> None:
         """Values to mask exactly wherever they appear (from personal-data columns)."""
         for value, known in values.items():

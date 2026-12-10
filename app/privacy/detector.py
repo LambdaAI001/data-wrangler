@@ -6,12 +6,21 @@ synchronous; callers run it in a thread.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from presidio_analyzer import AnalyzerEngine, RecognizerRegistry, RecognizerResult
+from presidio_analyzer import (
+    AnalyzerEngine,
+    EntityRecognizer,
+    RecognizerRegistry,
+    RecognizerResult,
+)
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
+from app.core.config import Settings
+from app.privacy import names
 from app.privacy.entities import ENTITY_TYPES
+from app.privacy.names import name_recognizer
 from app.privacy.recognizers import custom_recognizers
 
 
@@ -46,9 +55,13 @@ class PiiDetector:
         return resolve_overlaps([s for s in spans if s is not None and s.end > s.start])
 
 
+# Recognizers that find entities with a language model rather than a pattern.
+NAME_RECOGNIZERS = frozenset({"SpacyRecognizer", names.NAME})
+
+
 def _span(result: RecognizerResult) -> Span:
     recognizer = (result.recognition_metadata or {}).get("recognizer_name", "")
-    method = "name_recognition" if recognizer == "SpacyRecognizer" else "pattern"
+    method = "name_recognition" if recognizer in NAME_RECOGNIZERS else "pattern"
     return Span(result.start, result.end, result.entity_type, result.score, method)
 
 
@@ -108,8 +121,13 @@ def resolve_overlaps(spans: list[Span]) -> list[Span]:
     return sorted(kept, key=lambda s: s.start)
 
 
-def build_detector(spacy_model: str, score_threshold: float) -> PiiDetector:
-    """Load the NLP model and register Bella's recognizers (slow: call once)."""
+def build_detector(
+    spacy_model: str, score_threshold: float, extra: Sequence[EntityRecognizer] = ()
+) -> PiiDetector:
+    """Load the NLP model and register Bella's recognizers (slow: call once).
+
+    ``extra`` recognizers run on every text alongside them (see app.privacy.names).
+    """
     nlp_engine = NlpEngineProvider(
         nlp_configuration={
             "nlp_engine_name": "spacy",
@@ -119,7 +137,15 @@ def build_detector(spacy_model: str, score_threshold: float) -> PiiDetector:
     registry = RecognizerRegistry(supported_languages=["en"])
     registry.load_predefined_recognizers(languages=["en"], nlp_engine=nlp_engine)
     registry.remove_recognizer("PhoneRecognizer")  # replaced by one that knows Kenya
-    for recognizer in custom_recognizers():
+    for recognizer in [*custom_recognizers(), *extra]:
         registry.add_recognizer(recognizer)
     engine = AnalyzerEngine(registry=registry, nlp_engine=nlp_engine, supported_languages=["en"])
     return PiiDetector(engine, score_threshold)
+
+
+def detector_for(settings: Settings) -> PiiDetector:
+    """The detector the settings describe, warmed up (slow: call once, off the event loop)."""
+    extra = [name_recognizer(settings.privacy_name_model)] if settings.privacy_name_model else []
+    detector = build_detector(settings.privacy_spacy_model, settings.privacy_score_threshold, extra)
+    detector.detect("Warm up for Amina Wanjiru.")  # the first inference is the slowest
+    return detector

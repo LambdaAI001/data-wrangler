@@ -32,7 +32,7 @@ from app.core.config import Settings
 from app.db.models import Artifact, Dataset, DatasetStatus
 from app.executor import ArtifactFile
 from app.executor.subprocess import ExecutorLimits, SubprocessExecutor
-from app.privacy.detector import PiiDetector, build_detector
+from app.privacy.detector import PiiDetector, detector_for
 from app.services.ingestion import format_of, prepare_tables
 from app.services.usage import estimate_cost
 from tests.evals.cases import CASES, SMOKE
@@ -148,8 +148,10 @@ async def run_case(
                 datasets=datasets,
                 record_artifact=record,
                 emit=emit,
-                # As in production: the steps of one answer share a cached prefix.
+                # As in production: the steps of one answer share a cached prefix, and
+                # small groups in data about people are hidden.
                 cache_scope=f"eval-{case.id}-{uuid.uuid4()}",
+                min_group_size=settings.privacy_min_group_size,
             )
     except AgentUnavailableError as exc:
         problem = f"LLM unavailable: {exc.message}"
@@ -325,9 +327,7 @@ async def main(argv: list[str]) -> int:
     suite = CASES if args.suite == "all" else tuple(c for c in CASES if c.id in SMOKE)
     cases = [c for c in suite if not args.case or c.id in args.case]
     limit = asyncio.Semaphore(args.concurrency)
-    detector = await anyio.to_thread.run_sync(
-        build_detector, settings.privacy_spacy_model, settings.privacy_score_threshold
-    )
+    detector = await anyio.to_thread.run_sync(detector_for, settings)
 
     async def bounded(case: EvalCase, workdir: Path) -> CaseResult:
         async with limit:

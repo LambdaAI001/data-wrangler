@@ -65,6 +65,12 @@ class DatasetRecords(Protocol):
 
     async def delete(self, dataset: Dataset) -> None: ...
 
+    async def delete_saved_tables_from(
+        self, workspace_id: uuid.UUID, dataset_id: uuid.UUID
+    ) -> Sequence[str]:
+        """Delete the tables Bella saved from this dataset; returns their object keys."""
+        ...
+
 
 class Transaction(Protocol):
     async def commit(self) -> None: ...
@@ -181,10 +187,16 @@ class DatasetService:
         return dataset
 
     async def delete(self, workspace: WorkspaceContext, dataset_id: uuid.UUID) -> None:
-        """Delete the row first, then its objects: rows never point at missing files."""
+        """Delete the row first, then its objects: rows never point at missing files.
+
+        Tables Bella saved from the dataset in conversations go with it, so none keeps
+        data its owner removed.
+        """
         dataset = await self.get(workspace, dataset_id)
         keys = [dataset.parquet_storage_key] if dataset.parquet_storage_key else []
         original_key = dataset.original_storage_key
+        derived = await self._records.delete_saved_tables_from(workspace.id, dataset_id)
+        keys.extend(derived)
         await self._records.delete(dataset)
         self._audit.record(
             workspace_id=workspace.id,
@@ -192,7 +204,7 @@ class DatasetService:
             action="dataset.deleted",
             resource_type="dataset",
             resource_id=dataset_id,
-            details={"name": dataset.name},
+            details={"name": dataset.name, "saved_tables": len(derived)},
         )
         await self._transaction.commit()
 

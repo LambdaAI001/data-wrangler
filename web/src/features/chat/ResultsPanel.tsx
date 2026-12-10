@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { codeSteps, focusFirst, type PanelState, type PanelTab } from "./panel";
 import { CodeFallback, OutputBlock } from "./StepTimeline";
-import { codeOf, describeStep, stepMadeChart } from "./turn";
+import { codeOf, describeStep, savedTablesOf, stepMadeChart } from "./turn";
 
 const CodeView = lazy(() => import("./CodeView"));
 
@@ -79,7 +79,7 @@ function ResultsBody({ state, onChange }: ResultsBodyProps) {
             {steps.length === 0 && <EmptyTab>No code ran for this answer.</EmptyTab>}
             {steps.map((step, index) => {
               const code = codeOf(step);
-              const { title, detail } = describeStep(step, stepMadeChart(step, state.artifacts));
+              const { title, detail } = describeStep(step, stepMadeChart(step, state.artifacts), savedTablesOf(step));
               return (
                 <section key={step.callId} className="space-y-2" aria-label={title}>
                   <h3 className="flex items-center gap-2 text-sm font-medium">
@@ -102,7 +102,7 @@ function ResultsBody({ state, onChange }: ResultsBodyProps) {
               <section key={step.callId} className="space-y-2">
                 <h3 className="text-sm font-medium">
                   <span className="text-muted-foreground">Step {index + 1}</span>{" "}
-                  {describeStep(step, stepMadeChart(step, state.artifacts)).title}
+                  {describeStep(step, stepMadeChart(step, state.artifacts), savedTablesOf(step)).title}
                 </h3>
                 <ModelViewSwitch modelOutput={step.modelOutput}>
                   <OutputBlock output={step.output ?? ""} failed={step.status === "failed"} />

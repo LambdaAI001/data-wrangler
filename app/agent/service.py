@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,13 +49,13 @@ from app.agent.prompts import (
     VERIFY_PROMPT,
 )
 from app.agent.streaming import AnswerStream
-from app.agent.tools import ASK_USER, AgentToolbox, RecordArtifact
+from app.agent.tools import ASK_USER, AgentToolbox, RecordArtifact, SaveTable
 from app.agent.usage import TokenUsage
 from app.agent.wrap_up import write_up_partial
 from app.core.config import Settings
 from app.core.errors import ServiceUnavailableError
-from app.db.models import Dataset
-from app.executor import CodeExecutor, ExecutionSession, stateless_session
+from app.db.models import Dataset, SavedTable
+from app.executor import CodeExecutor, ExecutionSession, TableFile, stateless_session
 from app.infra.storage import ObjectStore
 from app.privacy.detector import PiiDetector
 from app.privacy.guard import PrivacyError, privacy_error_in
@@ -64,6 +64,10 @@ from app.privacy.session import PrivacySession
 logger = structlog.get_logger(__name__)
 
 _MAX_STEPS = "max_agent_steps"
+
+KeepTable = Callable[[TableFile, frozenset[uuid.UUID], Mapping[str, str]], Awaitable[SavedTable]]
+"""Stores a table the code saved: given the datasets it came from and the values of their
+personal-data columns (value -> entity type). Raises TableNotSavedError when refused."""
 
 Mode = Literal["quick", "deep"]
 
@@ -163,6 +167,10 @@ class AgentService:
         glossary: Sequence[GlossaryEntry] = (),
         cache_scope: str | None = None,
         checkpoints: CheckpointStore | None = None,
+        saved_tables: Sequence[SavedTable] = (),
+        saved_sources: Mapping[uuid.UUID, frozenset[uuid.UUID]] | None = None,
+        keep_table: KeepTable | None = None,
+        min_group_size: int = 0,
     ) -> AgentOutcome:
         """Answer ``question``, emitting tool events and the draft answer text as they happen.
 
@@ -181,6 +189,13 @@ class AgentService:
 
         ``checkpoints`` saves the answer after every step; given one that holds a checkpoint,
         the answer resumes from it instead of starting over (app.agent.checkpoint).
+
+        ``saved_tables`` (with their source datasets, ``saved_sources``) are tables kept
+        earlier in the conversation, loaded like datasets. ``keep_table`` stores the tables
+        this answer's code saves; without it, save_table keeps nothing.
+
+        ``min_group_size`` > 0 hides aggregates over fewer rows of data about people from
+        the model (app.executor.base.SmallGroupRule); it applies only with privacy on.
         """
         if self._generator is None:
             raise AgentUnavailableError("The language model is not configured.")
@@ -188,7 +203,12 @@ class AgentService:
         stream = AnswerStream(emit)
 
         async with _temporary_directory() as workdir, self._session() as session:
-            views = assign_variables(datasets, self._settings.executor_eager_load_max_bytes)
+            views = assign_variables(
+                datasets,
+                self._settings.executor_eager_load_max_bytes,
+                saved_tables,
+                saved_sources,
+            )
             source = self._parquet or RunLocalFiles(self._storage, workdir)
             privacy = await self._privacy(views, source, emit)
             toolbox = AgentToolbox(
@@ -198,6 +218,8 @@ class AgentService:
                 record_artifact,
                 stream.emit,
                 self._settings,
+                save_table=_with_lineage(keep_table, privacy) if keep_table else None,
+                min_group_size=min_group_size if self._settings.privacy_enabled else 0,
             )
             deep = mode == "deep"
             model = (self._deep_generator if deep else None) or self._generator
@@ -499,6 +521,17 @@ class AgentService:
         if cache_scope is not None:
             kwargs[CACHE_KEY] = cache_key(cache_scope)
         return kwargs
+
+
+def _with_lineage(keep_table: KeepTable, privacy: PrivacySession | None) -> SaveTable:
+    """``keep_table`` given the values of the answer's personal-data columns, so a saved
+    table's columns holding them are marked as personal data whatever they are called."""
+
+    async def save(table: TableFile, sources: frozenset[uuid.UUID]) -> SavedTable:
+        known = privacy.vault.known_entities if privacy is not None else {}
+        return await keep_table(table, sources, known)
+
+    return save
 
 
 def _asked(clarification: dict[str, Any], saved: Checkpoint | None) -> dict[str, Any]:

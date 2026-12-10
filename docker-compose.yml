@@ -70,7 +70,7 @@ services:
   # database, storage or Redis), read-only filesystem, no capabilities beyond those needed
   # to run code as the unprivileged sandbox-runner-N accounts, and resource limits.
   sandbox:
-    build: .
+    build: { context: ., target: sandbox }
     command:
       ["uvicorn", "app.sandbox.server:create_app", "--factory",
        "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]
@@ -148,7 +148,7 @@ services:
     ports: ["1433:1433"]
 
   migrate:
-    build: .
+    build: { context: ., target: api }
     command: ["alembic", "upgrade", "head"]
     env_file: .env
     environment: &container-urls
@@ -167,7 +167,7 @@ services:
   # Background jobs: dataset processing and agent answers. The only service that can reach
   # the sandbox. Scale with: docker compose up --scale worker=N
   worker:
-    build: .
+    build: { context: ., target: worker }
     command: ["python", "-m", "app.worker"]
     env_file: .env
     environment:
@@ -187,7 +187,7 @@ services:
       sandbox: { condition: service_healthy }
 
   api:
-    build: .
+    build: { context: ., target: api }
     env_file: .env
     environment:
       <<: *container-urls

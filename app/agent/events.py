@@ -31,6 +31,21 @@ class ArtifactEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class TableSavedEvent:
+    """A table kept for later questions in the conversation (``save_table``)."""
+
+    call_id: str
+    table_id: uuid.UUID
+    name: str
+    variable: str
+    """What later answers call it, e.g. ``df_sales_clean``."""
+    rows: int
+    columns: int
+    personal_data: list[str]
+    """Personal data types found in its columns (masked in later answers)."""
+
+
+@dataclass(frozen=True, slots=True)
 class AnswerDeltaEvent:
     """More text of the draft answer (coalesced; not one event per token)."""
 
@@ -76,6 +91,7 @@ AgentEvent = (
     ToolCallEvent
     | ToolResultEvent
     | ArtifactEvent
+    | TableSavedEvent
     | AnswerDeltaEvent
     | AnswerResetEvent
     | NoteEvent

@@ -58,6 +58,9 @@ jobs:
       - run: cp .env.example .env
       - name: Start the sandbox
         run: docker compose up -d --build --wait sandbox
+      # The checks only need the worker's client code: skip exporting the name model.
+      - name: Build the worker without the name model
+        run: docker compose build --build-arg NAME_MODEL= worker
       - name: Isolation checks
         run: docker compose run --rm --no-deps -T worker python - < scripts/check_sandbox.py
       - if: failure()

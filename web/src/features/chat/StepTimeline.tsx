@@ -7,6 +7,7 @@ import {
   MessageSquareTextIcon,
   PanelRightOpenIcon,
   SearchIcon,
+  TableIcon,
   TerminalIcon,
   XIcon,
   type LucideIcon,
@@ -32,6 +33,7 @@ import { PlanRow, ReviewRow } from "./AnalysisSteps";
 import {
   codeOf,
   describeStep,
+  savedTablesOf,
   stepMadeChart,
   timelineSummary,
   type ArtifactRef,
@@ -46,10 +48,11 @@ export function CodeFallback() {
   return <Skeleton className="h-24 w-full rounded-md" aria-label="Loading code" />;
 }
 
-function stepIcon(step: Step, madeChart: boolean): LucideIcon {
+function stepIcon(step: Step, madeChart: boolean, savedTable: boolean): LucideIcon {
   if (step.tool === "list_datasets") return DatabaseIcon;
   if (step.tool === "describe_dataset") return SearchIcon;
   if (madeChart) return ChartColumnIcon;
+  if (savedTable) return TableIcon;
   return TerminalIcon;
 }
 
@@ -90,8 +93,9 @@ interface StepRowProps {
 function StepRow({ step, artifacts, onOpen }: StepRowProps) {
   const [open, setOpen] = useState(false);
   const madeChart = stepMadeChart(step, artifacts);
-  const { title, detail } = describeStep(step, madeChart);
-  const Icon = stepIcon(step, madeChart);
+  const savedTables = savedTablesOf(step);
+  const { title, detail } = describeStep(step, madeChart, savedTables);
+  const Icon = stepIcon(step, madeChart, savedTables.length > 0);
   const code = codeOf(step);
   const expandable = Boolean(code || step.output);
 

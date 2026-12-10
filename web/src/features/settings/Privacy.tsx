@@ -3,15 +3,17 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, MessagesSquareIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 
 import { api } from "@/api/client";
-import type { PrivacyStats } from "@/api/types";
+import type { PrivacyStats, Workspace } from "@/api/types";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { entityLabel, usePrivacyPolicy } from "@/features/privacy/policy";
+import { SmallGroups } from "@/features/settings/SmallGroups";
 
 const DAYS = 30;
 
-export function Privacy({ workspaceId }: { workspaceId: string }) {
+export function Privacy({ workspace, isOwner }: { workspace: Workspace; isOwner: boolean }) {
+  const workspaceId = workspace.id;
   const policy = usePrivacyPolicy();
   const stats = useQuery({
     queryKey: ["privacy-stats", workspaceId, DAYS],
@@ -101,6 +103,15 @@ export function Privacy({ workspaceId }: { workspaceId: string }) {
           )}
         </section>
       </div>
+
+      {policy.data?.enabled !== false && (
+        <SmallGroups
+          key={`${workspace.id}:${workspace.min_group_size}`}
+          workspace={workspace}
+          fallback={policy.data?.min_group_size_default}
+          isOwner={isOwner}
+        />
+      )}
     </div>
   );
 }

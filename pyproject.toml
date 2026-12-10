@@ -10,7 +10,6 @@ dependencies = [
     "anthropic-haystack>=8.2.1",
     "asyncpg>=0.32.0",
     "duckdb>=2.0.1",
-    "en-core-web-lg",
     "fastapi>=0.165.0",
     "google-genai-haystack>=8.0.1",
     "haystack-ai>=3.5.0",
@@ -50,11 +49,26 @@ dependencies = [
     "vl-convert-python==1.9.0.post1",
 ]
 
+[project.optional-dependencies]
+# What only the worker needs, which masks personal data (see the Dockerfile's targets).
+# spaCy's English model for Presidio.
+privacy-models = ["en-core-web-lg"]
+# The multilingual name model (BELLA_PRIVACY_NAME_MODEL; see app/privacy/names.py).
+names = ["onnxruntime>=1.20", "tokenizers>=0.21"]
+
 [tool.uv]
 package = false
 
 [tool.uv.sources]
+# CPU-only torch on Linux (the image build exports the name model with it): the default
+# wheels bundle CUDA, gigabytes it never uses. macOS wheels are CPU-only already.
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 en-core-web-lg = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.ruff]
 line-length = 100
@@ -84,6 +98,7 @@ plugins = ["pydantic.mypy"]
 module = [
     "aioboto3.*", "botocore.*", "pyarrow.*", "pymysql.*", "pymssql.*",
     "lifelines.*", "scipy.*", "sklearn.*", "statsmodels.*", "lxml.*", "latex2mathml.*",
+    "onnxruntime.*", "torch.*", "transformers.*",
 ]
 ignore_missing_imports = true
 
@@ -98,8 +113,47 @@ markers = [
 
 [dependency-groups]
 dev = [
+    "en-core-web-lg",
     "mypy>=2.4.1",
+    "onnxruntime>=1.20",
     "pandas-stubs>=3.1.0.261029",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "tokenizers>=0.21",
+]
+# The sandbox image: its server and the libraries agent code runs with, nothing else
+# (installed alone, with --only-group). Versions are the project's (one lockfile).
+sandbox = [
+    "altair==6.3.0",
+    "anyio>=4",
+    "duckdb>=2.0.1",
+    "httpx>=0.29.0",
+    "lifelines>=0.30.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2",
+    "opentelemetry-api>=1.45.3",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
+    "opentelemetry-instrumentation-httpx>=0.66b3",
+    "opentelemetry-instrumentation-redis>=0.66b3",
+    "opentelemetry-instrumentation-sqlalchemy>=0.66b3",
+    "opentelemetry-sdk>=1.45.3",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+    "pydantic-settings>=2.16.3",
+    "python-multipart>=0.0.34",
+    "redis>=8.2.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "starlette",
+    "statsmodels>=0.15.0",
+    "structlog>=26.1.0",
+    "uvicorn[standard]>=0.55.0",
+]
+# Exports the name model to ONNX at image build time (scripts/export_name_model.py).
+name-export = [
+    "onnx>=1.17",
+    "onnxruntime>=1.20",
+    "torch>=2.4",
+    "transformers>=4.51.3,<5.17",
 ]

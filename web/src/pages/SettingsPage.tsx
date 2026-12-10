@@ -45,7 +45,7 @@ export function SettingsPage() {
           <Usage workspaceId={workspace.id} workspaceName={workspace.name} isOwner={role === "owner"} />
         </TabsContent>
         <TabsContent value="privacy">
-          <Privacy workspaceId={workspace.id} />
+          <Privacy workspace={workspace} isOwner={role === "owner"} />
         </TabsContent>
         <TabsContent value="audit">
           <Audit workspaceId={workspace.id} />

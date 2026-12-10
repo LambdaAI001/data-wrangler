@@ -37,12 +37,13 @@ from app.infra.storage import create_object_storage
 from app.infra.turn_events import TurnEvents
 from app.jobs.queue import JobQueue
 from app.jobs.worker import Worker, WorkerConfig
-from app.privacy.detector import PiiDetector, build_detector
+from app.privacy.detector import PiiDetector, detector_for
 from app.services.artifacts import ArtifactService
 from app.services.connections import IMPORT_JOB
 from app.services.conversations import TURN_JOB
 from app.services.dataset_import import DatasetImporter
 from app.services.dataset_processing import DATASET_JOB, DatasetProcessor
+from app.services.saved_tables import SavedTableStore
 from app.services.turns import TurnRunner
 
 logger = structlog.get_logger(__name__)
@@ -54,14 +55,13 @@ async def load_detector(settings: Settings) -> PiiDetector | None:
     if not settings.privacy_enabled:
         logger.warning("privacy_disabled")
         return None
+    models = {"model": settings.privacy_spacy_model, "name_model": settings.privacy_name_model}
     try:
-        detector = await anyio.to_thread.run_sync(
-            build_detector, settings.privacy_spacy_model, settings.privacy_score_threshold
-        )
+        detector = await anyio.to_thread.run_sync(detector_for, settings)
     except Exception:
-        logger.exception("privacy_detector_failed", model=settings.privacy_spacy_model)
+        logger.exception("privacy_detector_failed", **models)
         return None
-    logger.info("privacy_detector_ready", model=settings.privacy_spacy_model)
+    logger.info("privacy_detector_ready", **models)
     return detector
 
 
@@ -139,6 +139,7 @@ async def build_worker(settings: Settings) -> AsyncIterator[Worker]:
             TurnEvents(redis, retention_s=settings.turn_events_retention_s),
             settings,
             _follow_up_suggester(generator, settings, stack),
+            tables=SavedTableStore(session_factory, storage, settings, detector),
         )
         yield Worker(
             JobQueue(session_factory),
@@ -170,6 +171,8 @@ def build_executor(settings: Settings, http: httpx.AsyncClient) -> CodeExecutor:
             settings.sandbox_token.get_secret_value(),
             max_artifacts=settings.executor_max_artifacts,
             max_artifact_bytes=settings.executor_max_artifact_bytes,
+            max_tables=settings.executor_max_tables,
+            max_table_bytes=settings.executor_max_table_bytes,
             slots=settings.sandbox_slots,
             session_wait_s=settings.sandbox_session_wait_s,
         )

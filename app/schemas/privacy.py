@@ -1,6 +1,6 @@
 """Privacy API models: what Bella masks, and (for admins) how much it has masked."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MaskedEntityRead(BaseModel):
@@ -14,6 +14,10 @@ class PrivacyPolicy(BaseModel):
     engine: str
     masked: list[MaskedEntityRead]
     not_masked: list[str]
+    min_group_size_default: int = Field(
+        description="Aggregates over fewer rows than this of data about people are hidden "
+        "from the AI model, unless the workspace sets its own minimum (0: off)."
+    )
 
 
 class MaskedValueRead(BaseModel):

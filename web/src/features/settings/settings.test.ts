@@ -1,6 +1,7 @@
 import type { AuditEvent } from "../../api/types";
 import { AUDIT_PAGE_SIZE, humanizeAction, nextAuditCursor } from "./Audit";
 import { parseBudget } from "./BudgetDialog";
+import { groupSizeSummary, parseGroupSize } from "./SmallGroups";
 import { budgetState, costHint, formatCost } from "./Usage";
 import { NO_FILTER, auditQuery, detailLabel, detailValue, resourceHref } from "./audit-format";
 
@@ -21,6 +22,28 @@ describe("parseBudget", () => {
     expect(parseBudget("1.5").ok).toBe(false);
     expect(parseBudget("lots").ok).toBe(false);
     expect(parseBudget("9".repeat(20)).ok).toBe(false);
+  });
+});
+
+describe("parseGroupSize", () => {
+  it("accepts whole numbers from 0 to 100", () => {
+    expect(parseGroupSize(" 0 ")).toEqual({ ok: true, size: 0 });
+    expect(parseGroupSize("10")).toEqual({ ok: true, size: 10 });
+    expect(parseGroupSize("100")).toEqual({ ok: true, size: 100 });
+  });
+
+  it("rejects blanks, decimals, negatives and sizes over 100", () => {
+    for (const text of ["", "2.5", "-1", "five", "101"]) {
+      expect(parseGroupSize(text).ok).toBe(false);
+    }
+  });
+});
+
+describe("groupSizeSummary", () => {
+  it("says which minimum applies and where it comes from", () => {
+    expect(groupSizeSummary(null, 5)).toMatch(/fewer than 5 rows .*Bella's default/);
+    expect(groupSizeSummary(10, 5)).toMatch(/fewer than 10 rows .*set for this workspace/);
+    expect(groupSizeSummary(0, 5)).toMatch(/^Off \(set for this workspace\)/);
   });
 });
 

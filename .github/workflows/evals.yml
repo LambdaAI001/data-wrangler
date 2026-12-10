@@ -1,17 +1,36 @@
 name: Evals
 
 # Asks the real model the golden questions in tests/evals and scores the answers. It
-# spends LLM tokens and Actions minutes, so it runs weekly and on demand, not on every
-# push. Needs the repository secret NVIDIA_API_KEY.
+# spends LLM tokens and Actions minutes, so the full suite runs weekly and on demand. Pull
+# requests that change how Bella answers run the smoke suite (a few cases covering each
+# kind of work) to catch a regression before it merges. Needs the repository secret
+# NVIDIA_API_KEY; without it (forks, say) the job is skipped, not failed.
 on:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  pull_request:
+    paths:
+      - "app/agent/**"
+      - "app/executor/**"
+      - "app/privacy/**"
+      - "app/sandbox/**"
+      - "tests/evals/**"
   workflow_dispatch:
     inputs:
+      suite:
+        description: "Suite to run"
+        type: choice
+        options: [all, smoke]
+        default: all
       cases:
-        description: "Case ids to run, space-separated (empty: all)"
+        description: "Case ids to run, space-separated (empty: the whole suite)"
         required: false
         default: ""
+
+# A newer push to the same pull request makes the older run's answer moot.
+concurrency:
+  group: evals-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   evals:
@@ -26,13 +45,16 @@ jobs:
       - name: Run evals
         env:
           BELLA_NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          SUITE: ${{ github.event_name == 'pull_request' && 'smoke' || github.event.inputs.suite || 'all' }}
           CASES: ${{ github.event.inputs.cases }}
         run: |
           if [ -z "$BELLA_NVIDIA_API_KEY" ]; then
             echo "::warning::NVIDIA_API_KEY secret is not set; skipping evals."
             exit 0
           fi
-          args=()
+          args=(--suite "$SUITE")
+          # Seven smoke cases: allow one bad sample from a nondeterministic model.
+          if [ "$SUITE" = "smoke" ]; then args+=(--min-pass-rate 0.85); fi
           for c in $CASES; do args+=(--case "$c"); done
           uv run python -m tests.evals.run --out evals-report "${args[@]}"
       - if: always()

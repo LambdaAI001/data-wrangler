@@ -1,8 +1,17 @@
 """Child-process entry point for SubprocessExecutor.
 
 Run as ``python -I runner.py``. The process imports the analysis libraries first, then
-reads one request (JSON) from stdin, so the executor can start it before any code is
-ready and the import time is not part of a run. Each process serves exactly one request.
+reads its first message (one JSON line) from stdin, so the executor can start it before
+any code is ready and the import time is not part of a run. The first message decides
+what the process does:
+
+- a run request: run it, write the result, exit (one process per run);
+- ``{"mode": "session", ...}``: serve run requests, one JSON line each, until stdin
+  closes. Variables persist from run to run, like a notebook; datasets are loaded when a
+  request first names them. After each run the process writes ``done <id>`` on its
+  original stdout (the protocol channel; the code's own output is captured, and anything
+  written to file descriptor 1 goes to the process log instead).
+
 It must stay standalone: it imports nothing from ``app`` and runs with a minimal
 environment that holds no secrets.
 """
@@ -12,6 +21,8 @@ import contextlib
 import io
 import json
 import linecache
+import os
+import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -54,8 +65,39 @@ def limit_resources(memory_bytes: int, cpu_seconds: int) -> None:
 
     usage = resource.getrusage(resource.RUSAGE_SELF)
     spent = int(usage.ru_utime + usage.ru_stime) + 1
-    resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
+    if sys.platform != "darwin":
+        # macOS reserves far more address space than a process uses (hundreds of GB once
+        # numpy is loaded) and refuses any RLIMIT_AS below it, so the memory cap applies on
+        # Linux only: the sandbox and production. Local development on a Mac runs uncapped.
+        resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
     resource.setrlimit(resource.RLIMIT_CPU, (spent + cpu_seconds, spent + cpu_seconds + 1))
+
+
+def limit_session_resources(memory_bytes: int, cpu_seconds: int) -> None:
+    """Cap the address space, and the CPU time of the whole session (the hard limit).
+
+    Each run then gets its own allowance under it with :func:`allow_cpu`.
+    """
+    limit_resources(memory_bytes, cpu_seconds)
+
+
+def allow_cpu(cpu_seconds: int) -> None:
+    """Let the next run use ``cpu_seconds`` more CPU time, within the session's hard limit.
+
+    Past the soft limit the kernel stops the process (SIGXCPU); the executor then starts
+    a new session process. Wall-clock time is limited by the executor as well.
+    """
+    if sys.platform == "win32":
+        return
+    import resource
+
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    spent = int(usage.ru_utime + usage.ru_stime) + 1
+    _, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    soft = spent + cpu_seconds
+    if hard != resource.RLIM_INFINITY:
+        soft = min(soft, hard)
+    resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))
 
 
 def run_code(code: str, namespace: dict[str, Any]) -> None:
@@ -111,39 +153,49 @@ class LargeDataset:
         return f"<{self._variable}: large dataset; query it with sql(...)>"
 
 
-def _sql_function(datasets: dict[str, str], memory_bytes: int) -> Any:
+class SqlDatasets:
     """``sql(query)``: DuckDB over every dataset, each a view named by its variable.
 
+    Datasets can be added between runs (a session learns of them as code names them).
     The connection opens on the first query: DuckDB's allocator reserves hundreds of
     megabytes of address space (more with more CPUs), which runs without SQL should not
     lose from their RLIMIT_AS budget.
     """
-    import duckdb
 
-    connection: list[Any] = []
+    def __init__(self, memory_bytes: int) -> None:
+        self._memory_bytes = memory_bytes
+        self._paths: dict[str, str] = {}
+        self._views: set[str] = set()
+        self._connection: Any = None
 
-    def connect() -> Any:
-        con = duckdb.connect(
+    def add(self, variable: str, path: str) -> None:
+        self._paths[variable] = path
+
+    def _connect(self) -> Any:
+        import duckdb
+
+        return duckdb.connect(
             config={
                 # Leave headroom under RLIMIT_AS for Python, pandas and the result itself.
-                "memory_limit": f"{max(memory_bytes // (4 * 1024 * 1024), 64)}MB",
+                "memory_limit": f"{max(self._memory_bytes // (4 * 1024 * 1024), 64)}MB",
                 "threads": 2,
                 "autoinstall_known_extensions": False,
                 "autoload_known_extensions": False,
             }
         )
-        for variable, path in datasets.items():
-            literal = "'" + path.replace("'", "''") + "'"
-            con.execute(f'CREATE VIEW "{variable}" AS SELECT * FROM read_parquet({literal})')  # noqa: S608
-        return con
 
-    def sql(query: str) -> Any:
+    def sql(self, query: str) -> Any:
         """Run DuckDB SQL; datasets are tables named by their variables. Returns a DataFrame."""
-        if not connection:
-            connection.append(connect())
-        return connection[0].execute(query).df()
-
-    return sql
+        if self._connection is None:
+            self._connection = self._connect()
+        for variable, path in self._paths.items():
+            if variable not in self._views:
+                literal = "'" + path.replace("'", "''") + "'"
+                self._connection.execute(
+                    f'CREATE VIEW "{variable}" AS SELECT * FROM read_parquet({literal})'  # noqa: S608
+                )
+                self._views.add(variable)
+        return self._connection.execute(query).df()
 
 
 def contains_url_key(node: Any) -> bool:
@@ -272,17 +324,133 @@ def _periods_to_timestamps(chart: Any) -> None:
             chart.data = data.assign(**{str(c): data[c].dt.to_timestamp() for c in periods})
 
 
+class Interpreter:
+    """Runs code in one namespace; a session keeps it from run to run."""
+
+    def __init__(self, settings: dict[str, Any]) -> None:
+        import altair as alt
+        import matplotlib.pyplot as plt
+        import numpy as np
+        import pandas as pd
+
+        self._settings = settings
+        self._sql = SqlDatasets(settings["memory_bytes"])
+        self.namespace: dict[str, Any] = {
+            "__name__": "__main__",
+            "pd": pd,
+            "np": np,
+            "plt": plt,
+            "alt": alt,
+            "sql": self._sql.sql,
+        }
+
+    def _load(self, datasets: dict[str, str]) -> None:
+        import pandas as pd
+
+        eager_limit = self._settings.get("eager_load_max_bytes", 0)
+        for variable, path in datasets.items():
+            self._sql.add(variable, path)
+            small = Path(path).stat().st_size <= eager_limit
+            self.namespace[variable] = pd.read_parquet(path) if small else LargeDataset(variable)
+
+    def run(
+        self, code: str, datasets: dict[str, str], artifacts_dir: Path, result_path: Path
+    ) -> None:
+        """Run ``code`` after loading ``datasets``; write the result to ``result_path``."""
+        import matplotlib.pyplot as plt
+
+        settings = self._settings
+        output = CappedWriter(settings["max_output_chars"])
+        error: str | None = None
+        max_artifacts: int = settings["max_artifacts"]
+        charts = ChartRecorder(
+            artifacts_dir,
+            max_artifacts=max_artifacts,
+            max_bytes=settings.get("max_artifact_bytes", 5 * 1024 * 1024),
+            max_rows=settings.get("max_chart_rows", 5_000),
+        )
+        self.namespace["show_chart"] = charts.show_chart
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                self._load(datasets)
+                run_code(code, self.namespace)
+            except BaseException as exc:  # noqa: BLE001  (everything, even SystemExit, is reported)
+                error = format_error(exc)
+
+        saved = [{"filename": name, "content_type": kind} for name, kind in charts.saved]
+        room = max(max_artifacts - len(saved), 0)
+        for index, number in enumerate(plt.get_fignums()[:room], start=len(saved) + 1):
+            filename = f"chart_{index}.png"
+            try:
+                plt.figure(number).savefig(artifacts_dir / filename, dpi=110, bbox_inches="tight")
+                saved.append({"filename": filename, "content_type": "image/png"})
+            except Exception as exc:  # noqa: BLE001
+                error = error or f"Could not save chart {index}: {exc}"
+        plt.close("all")
+
+        result = {
+            "stdout": output.getvalue(),
+            "output_truncated": output.truncated,
+            "error": error,
+            "artifacts": saved,
+        }
+        # Written whole, then renamed: the executor never reads half a result.
+        partial = result_path.with_name(result_path.name + ".tmp")
+        partial.write_text(json.dumps(result), encoding="utf-8")
+        os.replace(partial, result_path)
+
+
+def _run_request(interpreter: Interpreter, request: dict[str, Any]) -> None:
+    interpreter.run(
+        request["code"],
+        dict(request.get("datasets", {})),
+        Path(request["artifacts_dir"]),
+        Path(request["result_path"]),
+    )
+
+
+def serve_session(opening: dict[str, Any]) -> None:
+    """Serve run requests until stdin closes, keeping one namespace."""
+    limit_session_resources(opening["memory_bytes"], opening["session_cpu_seconds"])
+    # The protocol channel is the original stdout. Stray writes to file descriptor 1 (C
+    # libraries, os.write) go to the process log, never into the protocol.
+    # The duplicate is not inheritable (PEP 446): processes the code starts never hold it.
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    interpreter = Interpreter(opening)
+    previous: dict[str, Any] | None = None
+    for line in sys.stdin.buffer:
+        if not line.strip():
+            continue
+        request = json.loads(line)
+        if previous is not None:
+            _remove_run_files(previous)  # read by the executor before it sent this request
+        # This account owns the session's directory: its runs' files are created (and
+        # removed) here, where the executor, in the directory's group, can only read.
+        Path(request["artifacts_dir"]).mkdir(exist_ok=True)
+        allow_cpu(request["cpu_seconds"])
+        _run_request(interpreter, request)
+        channel.write(f"done {request['id']}\n")
+        previous = request
+
+
+def _remove_run_files(request: dict[str, Any]) -> None:
+    shutil.rmtree(request["artifacts_dir"], ignore_errors=True)
+    with contextlib.suppress(OSError):
+        os.unlink(request["result_path"])
+
+
 def main() -> None:
     # Imported while the process waits for its request. Heavier optional libraries
     # (scipy, statsmodels, sklearn) are left to the code: preloading them would take
     # hundreds of megabytes of every run's address space limit.
-    import altair as alt
+    import altair  # noqa: F401
     import duckdb  # noqa: F401  (used by sql())
     import matplotlib
 
     matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
+    import matplotlib.pyplot
+    import numpy  # noqa: F401
     import pandas as pd
     import pyarrow.parquet  # noqa: F401  (used by pd.read_parquet)
 
@@ -290,60 +458,19 @@ def main() -> None:
     pd.set_option("display.max_rows", 60)
     pd.set_option("display.width", 200)
 
-    raw = sys.stdin.buffer.read()
-    if not raw:
+    first = sys.stdin.buffer.readline()
+    if not first.strip():
         return  # the executor went away without sending a request
-    request = json.loads(raw)
+    request = json.loads(first)
+    if request.get("mode") == "session":
+        serve_session(request)
+        return
+    # Stray writes to file descriptor 1 go to the process log, as in a session. This also
+    # closes the stdout pipe here, so a process the code leaves running cannot hold it
+    # open and keep the executor waiting for its end.
+    os.dup2(2, 1)
     limit_resources(request["memory_bytes"], request["cpu_seconds"])
-
-    output = CappedWriter(request["max_output_chars"])
-    error: str | None = None
-    artifacts_dir = Path(request["artifacts_dir"])
-    max_artifacts: int = request["max_artifacts"]
-    charts = ChartRecorder(
-        artifacts_dir,
-        max_artifacts=max_artifacts,
-        max_bytes=request.get("max_artifact_bytes", 5 * 1024 * 1024),
-        max_rows=request.get("max_chart_rows", 5_000),
-    )
-    namespace: dict[str, Any] = {
-        "__name__": "__main__",
-        "pd": pd,
-        "np": np,
-        "plt": plt,
-        "alt": alt,
-        "show_chart": charts.show_chart,
-    }
-    eager_limit = request.get("eager_load_max_bytes", 0)
-    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-        try:
-            datasets: dict[str, str] = request["datasets"]
-            namespace["sql"] = _sql_function(datasets, request["memory_bytes"])
-            for variable, path in datasets.items():
-                small = Path(path).stat().st_size <= eager_limit
-                namespace[variable] = pd.read_parquet(path) if small else LargeDataset(variable)
-            run_code(request["code"], namespace)
-        except BaseException as exc:  # noqa: BLE001  (everything, even SystemExit, is reported)
-            error = format_error(exc)
-
-    saved = [{"filename": name, "content_type": kind} for name, kind in charts.saved]
-    room = max(max_artifacts - len(saved), 0)
-    for index, number in enumerate(plt.get_fignums()[:room], start=len(saved) + 1):
-        filename = f"chart_{index}.png"
-        try:
-            plt.figure(number).savefig(artifacts_dir / filename, dpi=110, bbox_inches="tight")
-            saved.append({"filename": filename, "content_type": "image/png"})
-        except Exception as exc:  # noqa: BLE001
-            error = error or f"Could not save chart {index}: {exc}"
-    plt.close("all")
-
-    result = {
-        "stdout": output.getvalue(),
-        "output_truncated": output.truncated,
-        "error": error,
-        "artifacts": saved,
-    }
-    Path(request["result_path"]).write_text(json.dumps(result), encoding="utf-8")
+    _run_request(Interpreter(request), request)
 
 
 if __name__ == "__main__":

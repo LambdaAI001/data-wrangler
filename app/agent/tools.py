@@ -1,8 +1,11 @@
-"""The agent's tools: list_datasets, describe_dataset and run_python.
+"""The agent's tools: list_datasets, describe_dataset, run_python and ask_user.
 
-Each invocation emits a call event and a result event, and is recorded in ``trace`` so the
-assistant message can store exactly what ran. Tool failures are returned to the model as
-text (so it can fix its code); they never abort the run.
+Each data tool invocation emits a call event and a result event, and is recorded in
+``trace`` so the assistant message can store exactly what ran. Tool failures are returned
+to the model as text (so it can fix its code); they never abort the run.
+
+``ask_user`` is different: it ends the turn with a clarifying question (the answer) and
+options the user can pick, so it is neither shown as a step nor traced.
 """
 
 import json
@@ -20,15 +23,30 @@ from app.agent.events import ArtifactEvent, EmitEvent, ToolCallEvent, ToolResult
 from app.core.config import Settings
 from app.core.metrics import TOOL_CALLS, TOOL_DURATION
 from app.db.models import Artifact
-from app.executor import ArtifactFile, CodeExecutor
+from app.executor import ArtifactFile, ExecutionSession
 
 logger = structlog.get_logger(__name__)
 _tracer = trace.get_tracer(__name__)
 
 RecordArtifact = Callable[[ArtifactFile], Awaitable[Artifact]]
 
+ASK_USER = "ask_user"
+MAX_OPTIONS = 5
+_QUESTION_CHARS = 500
+_OPTION_CHARS = 120
+
 # What is kept on the message for later display; the model sees up to its own limit.
 _TRACE_RESULT_CHARS = 4_000
+
+_NOT_REBUILT = (
+    "Note: this answer was interrupted and resumed, and its Python session could not be "
+    "fully rebuilt: some variables from earlier runs may be missing. Define again what you "
+    "still need."
+)
+_RESTARTED = (
+    "Note: the Python session was restarted before this run (the previous run timed out or "
+    "crashed). Variables from earlier runs are gone; the datasets are loaded again."
+)
 
 
 class ToolError(Exception):
@@ -40,14 +58,14 @@ class AgentToolbox:
         self,
         datasets: Sequence[AgentDataset],
         files: DatasetFiles,
-        executor: CodeExecutor,
+        session: ExecutionSession,
         record_artifact: RecordArtifact,
         emit: EmitEvent,
         settings: Settings,
     ) -> None:
         self._datasets = list(datasets)
         self._files = files
-        self._executor = executor
+        self._session = session
         self._record_artifact = record_artifact
         self._emit = emit
         self._settings = settings
@@ -56,6 +74,48 @@ class AgentToolbox:
         self.successful_code_runs = 0
         self.outputs: dict[str, str] = {}
         """Each call's output as the model saw it, by call id (the trace keeps less)."""
+        self._code_runs: list[str] = []
+        """The code that ran successfully, in order (replayed to resume an answer)."""
+        self._pending_note: str | None = None
+        self.clarification: dict[str, Any] | None = None
+        """The question the model asked the user (``ask_user``), ending the turn."""
+        """Said with the next run's output (a resume that could not rebuild the session)."""
+
+    def snapshot(self) -> dict[str, Any]:
+        """The toolbox's progress, JSON-serialisable, for an answer's checkpoint."""
+        return {
+            "trace": self.trace,
+            "outputs": self.outputs,
+            "artifact_ids": [str(a) for a in self.artifact_ids],
+            "successful_code_runs": self.successful_code_runs,
+            "code_runs": self._code_runs,
+            "clarification": self.clarification,
+        }
+
+    def restore(self, snapshot: dict[str, Any]) -> None:
+        self.trace = list(snapshot.get("trace") or [])
+        self.outputs = dict(snapshot.get("outputs") or {})
+        self.artifact_ids = [uuid.UUID(a) for a in snapshot.get("artifact_ids") or []]
+        self.successful_code_runs = int(snapshot.get("successful_code_runs") or 0)
+        self._code_runs = [str(code) for code in snapshot.get("code_runs") or []]
+        self.clarification = snapshot.get("clarification")
+
+    async def replay(self) -> bool:
+        """Re-run the code that succeeded before, in order, to rebuild the session's
+        variables for a resumed answer. Output and charts are dropped: already shown.
+
+        False when a run fails; the model is then told, with its next run's output, that
+        earlier variables may be missing.
+        """
+        timeout_s = self._settings.executor_timeout_s
+        for code in self._code_runs:
+            paths = await self._files.for_code(code, self._datasets)
+            result = await self._session.execute(code, paths, timeout_s)
+            if not result.ok:
+                logger.warning("agent_replay_failed", runs=len(self._code_runs))
+                self._pending_note = _NOT_REBUILT
+                return False
+        return True
 
     def tools(self) -> list[Tool]:
         return [
@@ -93,8 +153,9 @@ class AgentToolbox:
                     "Run Python code. Datasets are preloaded as DataFrames under their "
                     "variable names (except large ones); sql(query) runs DuckDB SQL over all "
                     "datasets as tables named by those variables and returns a DataFrame. "
-                    "pd, np and plt are imported. Returns printed output (and the value of a "
-                    "trailing expression), errors, and created charts."
+                    "pd, np and plt are imported. Variables you define persist into later "
+                    "run_python calls in this answer. Returns printed output (and the value of "
+                    "a trailing expression), errors, and created charts."
                 ),
                 parameters={
                     "type": "object",
@@ -102,6 +163,33 @@ class AgentToolbox:
                     "required": ["code"],
                 },
                 async_function=self.run_python,
+            ),
+            Tool(
+                name=ASK_USER,
+                description=(
+                    "Ask the user one clarifying question, when readings of the request would "
+                    "give different answers and neither the data, the glossary nor the "
+                    "conversation settles it. Ends your turn: the user picks an option (or "
+                    "writes their own) and their reply comes as the next message."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "One short question, in the user's terms.",
+                        },
+                        "options": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 2,
+                            "maxItems": MAX_OPTIONS,
+                            "description": "The readings to choose from, each a short reply.",
+                        },
+                    },
+                    "required": ["question", "options"],
+                },
+                async_function=self.ask_user,
             ),
         ]
 
@@ -112,6 +200,16 @@ class AgentToolbox:
         return await self._invoke(
             "describe_dataset", {"dataset": dataset}, lambda _: self._describe(dataset)
         )
+
+    async def ask_user(self, question: str, options: list[str]) -> str:
+        """Record the question that ends the turn. Not a step the user needs to see: the
+        question is the answer. Invalid input raises, so the turn does not end on it."""
+        asked = " ".join(question.split())[:_QUESTION_CHARS]
+        choices = list(dict.fromkeys(o.strip()[:_OPTION_CHARS] for o in options if o.strip()))
+        if not asked or not 2 <= len(choices) <= MAX_OPTIONS:
+            raise ToolError(f"Give one question and 2 to {MAX_OPTIONS} different options.")
+        self.clarification = {"question": asked, "options": choices}
+        return "The question is shown to the user with its options. Their reply comes next."
 
     async def run_python(self, code: str) -> str:
         return await self._invoke(
@@ -208,7 +306,7 @@ class AgentToolbox:
 
     async def _run(self, code: str, call_id: str) -> str:
         paths = await self._files.for_code(code, self._datasets)
-        result = await self._executor.execute(code, paths, self._settings.executor_timeout_s)
+        result = await self._session.execute(code, paths, self._settings.executor_timeout_s)
 
         created = []
         for file in result.artifacts:
@@ -224,7 +322,12 @@ class AgentToolbox:
                 )
             )
 
-        sections = []
+        sections = [_RESTARTED] if result.session_restarted else []
+        if self._pending_note and not result.session_restarted:
+            sections.append(self._pending_note)
+        self._pending_note = None
+        if result.note:
+            sections.append(result.note)
         if result.stdout:
             suffix = "\n[output truncated]" if result.output_truncated else ""
             sections.append(f"Output:\n{result.stdout.rstrip()}{suffix}")
@@ -234,6 +337,7 @@ class AgentToolbox:
             sections.append(f"Error:\n{result.error}")
             raise ToolError("\n\n".join(sections))
         self.successful_code_runs += 1
+        self._code_runs.append(code)
         return "\n\n".join(sections) or "The code ran successfully and printed nothing."
 
 

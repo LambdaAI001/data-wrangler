@@ -54,6 +54,9 @@ class MessageRead(BaseModel):
     model: str | None
     prompt_tokens: int | None
     completion_tokens: int | None
+    cached_prompt_tokens: int | None = Field(
+        default=None, description="Part of prompt_tokens served from the provider's cache."
+    )
     latency_ms: int | None
     cost_usd: Decimal | None
     error_message: str | None
@@ -61,6 +64,21 @@ class MessageRead(BaseModel):
     follow_ups: list[str] | None = None
     analysis: dict[str, Any] | None = Field(
         default=None, description="Deep analysis only: the plan and the self-review."
+    )
+    clarification: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Set when Bella asked a clarifying question instead of answering: `question` "
+            "(also the content) and `options`, replies the user can pick."
+        ),
+    )
+    figures: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Where each figure in the answer came from: `sources` maps a figure to the "
+            "tool call that printed it (or `context`), `unsupported` lists figures found "
+            "in no output."
+        ),
     )
     privacy: dict[str, Any] | None = Field(
         default=None,

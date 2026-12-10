@@ -167,7 +167,15 @@ export interface Message {
   privacy?: PrivacySummary | null;
   /** Deep analysis only: the plan followed and the self-review. */
   analysis?: AnalysisRecord | null;
+  /** Set when Bella asked instead of answering (the content is the question). */
+  clarification?: Clarification | null;
   created_at: string;
+}
+
+/** A clarifying question and the replies offered for it. */
+export interface Clarification {
+  question: string;
+  options: string[];
 }
 
 export interface Feedback {

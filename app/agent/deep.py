@@ -4,11 +4,14 @@ Two short, tool-free model calls around the normal agent run:
 - the planner turns the question and the datasets' shape into a numbered analysis plan,
   which the agent then follows (and the user sees);
 - the reviewer checks the draft answer against the code that ran, with a senior
-  analyst's checklist, and lists issues for the agent to fix once.
+  analyst's checklist, and lists issues for the agent to fix once. It is also given what
+  the automated checks found (figures no output supports), as facts rather than something
+  it has to notice; and it can be a different model (``BELLA_LLM_REVIEW_*``), so it does
+  not share the answering model's blind spots.
 
-Both calls go through the same (privacy-guarded) generator as the agent. Either failing
-never fails the answer: no plan means the agent works unplanned, an unreadable review
-means the draft stands.
+Both calls go through a privacy-guarded generator, like the agent's. Either failing never
+fails the answer: no plan means the agent works unplanned, an unreadable review means the
+draft stands.
 """
 
 import json
@@ -54,6 +57,8 @@ question, the plan, the code that ran with its output, and the draft answer. Che
    differences).
 4. The answer states its uncertainty and caveats, and does not claim more than the
    analysis shows.
+When automated checks are listed, they are facts about the draft: each one is an issue
+unless the draft explains the figure (for example as an assumption stated by the user).
 Reply with JSON only: {"ok": true, "issues": []} when the answer is sound, otherwise
 {"ok": false, "issues": ["specific issue and how to fix it", ...]} with at most 5 issues.
 Do not raise style or formatting issues."""
@@ -77,6 +82,8 @@ class Review:
     ok: bool = True
     issues: list[str] = field(default_factory=list)
     usage: TokenUsage = field(default_factory=TokenUsage)
+    model: str | None = None
+    """The model that reviewed (None when the review failed)."""
 
 
 def parse_plan(text: str) -> list[str]:
@@ -109,8 +116,10 @@ def with_plan(question: str, steps: Sequence[str]) -> str:
 
 
 class DeepAnalysis:
-    def __init__(self, generator: ChatGenerator) -> None:
+    def __init__(self, generator: ChatGenerator, reviewer: ChatGenerator | None = None) -> None:
+        """``reviewer`` reviews drafts when set; otherwise ``generator`` does."""
         self._generator = generator
+        self._reviewer = reviewer or generator
 
     async def plan(self, question: str, datasets: Sequence[AgentDataset]) -> Plan:
         prompt = f"Question:\n{question}\n\nDatasets:\n{_describe(datasets)}"
@@ -128,24 +137,30 @@ class DeepAnalysis:
         trace: Sequence[dict[str, Any]],
         answer: str,
         outputs: Mapping[str, str] | None = None,
+        findings: Sequence[str] = (),
     ) -> Review:
-        """Review ``answer``; ``outputs`` are full outputs by call id (else the trace's)."""
+        """Review ``answer``; ``outputs`` are full outputs by call id (else the trace's),
+        ``findings`` what the automated checks found in it."""
         plan = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1)) or "(no plan)"
         code_and_output = _trace(trace, outputs or {})
+        checks = "\n".join(f"- {finding}" for finding in findings) or "(none found)"
         prompt = (
             f"Question:\n{question}\n\nPlan:\n{plan}\n\nCode and output:\n{code_and_output}\n\n"
-            f"Draft answer:\n{answer}"
+            f"Automated checks:\n{checks}\n\nDraft answer:\n{answer}"
         )
         try:
-            replies = await self._ask(_REVIEWER, prompt, max_tokens=4096)
+            replies = await self._ask(_REVIEWER, prompt, max_tokens=4096, model=self._reviewer)
         except Exception as exc:  # noqa: BLE001  (an unreviewed draft still stands)
             logger.warning("deep_review_failed", error=repr(exc))
             return Review()
         ok, issues = parse_review(_text(replies))
-        return Review(ok, issues, TokenUsage.of_replies(replies))
+        model = replies[0].meta.get("model") if replies else None
+        return Review(ok, issues, TokenUsage.of_replies(replies), str(model) if model else None)
 
-    async def _ask(self, system: str, prompt: str, max_tokens: int) -> list[ChatMessage]:
-        result = await self._generator.run_async(  # type: ignore[attr-defined]
+    async def _ask(
+        self, system: str, prompt: str, max_tokens: int, model: ChatGenerator | None = None
+    ) -> list[ChatMessage]:
+        result = await (model or self._generator).run_async(  # type: ignore[attr-defined]
             messages=[ChatMessage.from_system(system), ChatMessage.from_user(prompt)],
             generation_kwargs={"temperature": 0.1, "max_tokens": max_tokens},
         )

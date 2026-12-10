@@ -6,8 +6,10 @@ by a language model (NVIDIA NIM, OpenAI, Azure OpenAI, Gemini or Anthropic), exp
 errors, creates charts, and answers in markdown.
 
 Core principle: **no number without code**. Every figure in an answer must come from code
-that actually ran on the data. If the model answers without running code, it is sent back
-once to verify its answer with the code tool.
+that actually ran on the data (or from the question and conversation). Each figure is
+traced to the tool output it came from, allowing for rounding, percentages and scales
+(1.2M); an answer with figures found nowhere is sent back once to compute them, and any
+still unsupported are recorded with the answer (`BELLA_AGENT_FIGURE_CHECK`).
 
 ## Prerequisites
 
@@ -128,9 +130,16 @@ Bella runs on any of five providers, chosen per job in `.env` (see `.env.example
   `POST .../messages`): Bella first drafts an analysis plan, works through it with more
   steps (`BELLA_AGENT_DEEP_MAX_STEPS`) and time (`BELLA_AGENT_DEEP_RUN_TIMEOUT_S`), then
   reviews its draft against the code output (numbers, data issues, method, uncertainty)
-  and fixes what the review finds, once. The plan and the review stream as `plan` and
-  `review` events and are saved with the answer (`analysis`). It uses roughly twice the
-  tokens of a quick answer.
+  and fixes what the review finds, once. The reviewer is also told which figures in the
+  draft no output supports, and it can be a different model (`BELLA_LLM_REVIEW_*`; a
+  different model family gives a more independent review). The plan and the review
+  stream as `plan` and `review` events and are saved with the answer (`analysis`, with
+  the reviewer's model and the automated findings). It uses roughly twice the tokens of
+  a quick answer.
+- **Clarifying questions:** when a question could be read in ways that change the
+  answer and nothing settles it, Bella asks instead of guessing (the `ask_user` tool). The
+  question ends the turn and comes with options the user can pick with one click (saved
+  as `clarification` on the message; no figure check, review or suggestions apply).
 - **Workspace glossary** (the Glossary page; `/api/v1/glossary`) and **column
   descriptions** (on a dataset's page; `PUT /api/v1/datasets/{id}/column-notes`): how the
   organisation defines its terms and what columns mean. Members, admins and owners edit
@@ -147,6 +156,19 @@ Bella runs on any of five providers, chosen per job in `.env` (see `.env.example
 - **One behaviour everywhere:** generation settings are translated per provider (Gemini's
   `max_output_tokens`, OpenAI's `max_completion_tokens`), token usage is read the same
   way for budgets and costs, and privacy masking applies to every provider.
+- **Prompt caching** (`BELLA_LLM_PROMPT_CACHING`, on by default): each step of an answer
+  re-sends the previous step's prompt plus a little more, and providers serve that prefix
+  from cache. Anthropic gets automatic caching (`cache_control`;
+  `BELLA_LLM_ANTHROPIC_CACHE_TTL` sets 5m or 1h), OpenAI and Azure OpenAI a per-conversation
+  `prompt_cache_key`, and Gemini and NVIDIA's hosted API cache prefixes on their own.
+  Answers record their cached tokens (`cached_prompt_tokens`), the usage report totals
+  them, and `BELLA_LLM_PRICES` can price them (`cached_input_per_million`,
+  `cache_write_per_million`).
+- **Context budget** (`BELLA_AGENT_CONTEXT_HIGH_TOKENS` / `_LOW_TOKENS`): in a long answer,
+  once the prompt passes the high mark, the oldest tool outputs are shortened down to the
+  low mark in one jump. Those outputs then stay shortened the same way, so the cached
+  prefix stays valid until the next jump. The model sees less; the stored trace and the
+  figure check keep the full outputs.
 
 ### Personal data protection
 
@@ -221,8 +243,8 @@ End-to-end smoke test (calls the real NVIDIA API and spends tokens): set
 
 ### Evaluation suite
 
-`tests/evals` asks the real model ten questions with known answers over small datasets
-that each hide a trap. The traps are totals rows, suppressed values, Latin-1 text, a
+`tests/evals` asks the real model questions with known answers over small datasets that
+each hide a trap (`tests/evals/cases.py` and the business domains in `tests/evals/domains`). The traps are totals rows, suppressed values, Latin-1 text, a
 specific Excel sheet, a missing currency, a dataset only reachable through `sql()`, and
 a question the data can't answer. Answers are scored automatically: every expected number
 must appear (in any reasonable format), required and forbidden phrases are checked, and
@@ -231,11 +253,16 @@ the answer must be verified by code.
 ```bash
 uv run python -m tests.evals.run          # all cases (uses the configured provider)
 uv run python -m tests.evals.run --case latin1-city-names           # one case
+uv run python -m tests.evals.run --suite smoke                      # the PR subset
 ```
 
-It needs no services and writes `evals-report/report.{md,json}`. The suite passes at an
-80% pass rate (`--min-pass-rate`), since model answers vary. In CI it runs weekly and on
-demand (the `Evals` workflow), using the repository secret `NVIDIA_API_KEY`.
+It needs no services and writes `evals-report/report.{md,json}`. Besides pass rates, the
+report shows what the answers cost: the share of prompt tokens served from cache, the
+steps taken and how many failed, the answers sent back for unsourced figures, and the
+cost when `BELLA_LLM_PRICES` prices the model. The suite passes at an 80% pass rate
+(`--min-pass-rate`), since model answers vary. In CI (the `Evals` workflow, using the
+repository secret `NVIDIA_API_KEY`), the full suite runs weekly and on demand. The smoke
+suite runs on pull requests that change the agent, the executor, privacy or the sandbox.
 
 ## Architecture
 
@@ -282,8 +309,11 @@ web/              React + TypeScript single-page app (Vite), served by nginx in 
   count as missing, so codes such as `..` reach the agent unchanged.
 - **Agent turns.** Posting a message saves it and queues the answer. A worker runs the
   agent and publishes its events to a Redis stream, which the API relays as SSE. The
-  answer is saved even if the client disconnects. A worker that dies mid-answer leaves
-  the turn marked as interrupted.
+  answer is saved even if the client disconnects. Answers are checkpointed after every
+  step (`BELLA_AGENT_RESUME`, on by default). If a worker stops mid-answer (a deploy, a
+  crash), another worker carries on from the last step: it re-runs the code that had
+  succeeded to rebuild the Python session, then continues, and the stream says so with
+  a `note`. A turn is marked as interrupted only once that second attempt is also lost.
 - **Large datasets.** In the agent's code, `sql(query)` runs DuckDB SQL over the datasets.
   Datasets too large to load as DataFrames are reachable through `sql()` only.
 - **Resilience.** Storage calls retry transient failures; the sandbox client retries only
@@ -293,7 +323,14 @@ web/              React + TypeScript single-page app (Vite), served by nginx in 
   - internal-only network (no internet, databases or storage)
   - read-only filesystem
   - a separate unprivileged account that can't read the server's secrets
-  - one run at a time, with every process and file purged afterwards
+  - each account serves one answer at a time, and every process and file is purged before
+    it serves another
+- **Python sessions.** The runs of one answer share a Python process, so variables persist
+  from one `run_python` call to the next and each dataset is uploaded and loaded once. If a
+  run times out or crashes, the next one starts a fresh process, reloads the datasets and
+  tells the model its variables are gone. If no session is free within
+  `BELLA_SANDBOX_SESSION_WAIT_S`, the answer runs each piece of code afresh instead.
+  Sessions that go unused are ended. `BELLA_EXECUTOR_SESSIONS=false` turns sessions off.
 
   `scripts/check_sandbox.py` verifies these properties against the real container.
 - **Audit log.** Changes to datasets, conversations, workspaces and memberships, plus

@@ -140,6 +140,7 @@ async def test_conversation_cannot_be_deleted_mid_answer(live: LiveApp) -> None:
 
 
 async def test_admin_workspace_search_matches_the_owner_email(live: LiveApp) -> None:
+    assert live.owner.email is not None
     async with live.client(None, roles=ADMIN) as admin:
         found = (
             await admin.get("/api/v1/admin/workspaces", params={"search": live.owner.email.upper()})

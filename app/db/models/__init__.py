@@ -2,6 +2,7 @@
 
 from app.db.models.artifact import Artifact
 from app.db.models.audit import AuditEvent
+from app.db.models.checkpoint import TurnCheckpoint
 from app.db.models.connection import ConnectionKind, DataConnection
 from app.db.models.conversation import (
     Conversation,
@@ -30,6 +31,7 @@ __all__ = [
     "Message",
     "MessageFeedback",
     "MessageRole",
+    "TurnCheckpoint",
     "User",
     "Workspace",
     "WorkspaceMembership",

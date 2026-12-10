@@ -73,6 +73,8 @@ class UsageRowRead(BaseModel):
     answers: int
     prompt_tokens: int
     completion_tokens: int
+    cached_prompt_tokens: int = 0
+    """Part of ``prompt_tokens`` served from the providers' prompt caches."""
     cost_usd: Decimal | None
     unpriced_answers: int
     """Answers from models without a configured price (not included in ``cost_usd``)."""

@@ -8,7 +8,8 @@ from sqlalchemy import update
 
 from app.core.config import ModelPrice
 from app.db.models import Workspace, WorkspaceRole
-from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer
+from app.executor import ExecutionResult
+from tests.fakes import FakeExecutor, ScriptedChatGenerator, answer, tool_call
 from tests.integration.chat import answered, ask, new_conversation, scripted
 from tests.integration.live_app import LiveApp
 
@@ -56,11 +57,11 @@ async def test_failed_follow_ups_do_not_fail_the_turn(live: LiveApp) -> None:
 
 
 async def test_no_follow_ups_for_a_reply_that_used_no_data(live: LiveApp) -> None:
-    suggestions = scripted(answer("- Should never be asked for"))
+    suggestions = ScriptedChatGenerator([answer("- Should never be asked for")])
     async with live.client(
         scripted(answer("Glad that helped. Want it broken down by region?")),
         FakeExecutor(),
-        follow_ups=suggestions,
+        follow_ups=cast(ChatGenerator, suggestions),
     ) as client:
         conversation_id = await new_conversation(client)
 
@@ -155,3 +156,45 @@ async def test_follow_ups_are_skipped_once_the_budget_is_spent(live: LiveApp) ->
             detail["messages"][1]["prompt_tokens"],
             detail["messages"][1]["completion_tokens"],
         ) == (30, 12)
+
+
+async def test_answers_keep_where_each_figure_came_from(live: LiveApp) -> None:
+    script = scripted(tool_call("run_python", code="print(total)"), answer("Total: 949,278."))
+    async with live.client(script, FakeExecutor(ExecutionResult(stdout="949278"))) as client:
+        conversation_id = await new_conversation(client)
+
+        events = await ask(client, conversation_id, "What is the total?")
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+
+    final = dict(events)["answer"]
+    assert final["unsupported_figures"] == []
+    stored = detail["messages"][1]
+    run_id = stored["tool_calls"][0]["call_id"]
+    assert stored["figures"] == {"sources": {"949278": run_id}, "unsupported": []}
+
+
+async def test_a_clarifying_question_is_streamed_and_saved_with_its_options(
+    live: LiveApp,
+) -> None:
+    unused = scripted()  # suggestions would fail the test: a question gets none
+    asking = scripted(
+        tool_call("ask_user", question="Gross or net sales?", options=["Gross", "Net"])
+    )
+    async with live.client(asking, FakeExecutor(), follow_ups=unused) as client:
+        conversation_id = await new_conversation(client)
+
+        events = await ask(client, conversation_id, "What was revenue?")
+
+        names = [name for name, _ in events]
+        assert names[-2:] == ["answer", "done"]
+        answered_event = events[-2][1]
+        assert answered_event["content"] == "Gross or net sales?"
+        assert answered_event["clarification"] == {
+            "question": "Gross or net sales?",
+            "options": ["Gross", "Net"],
+        }
+        detail = (await client.get(f"/api/v1/conversations/{conversation_id}")).json()
+        reply = detail["messages"][1]
+        assert reply["content"] == "Gross or net sales?"
+        assert reply["clarification"]["options"] == ["Gross", "Net"]
+        assert reply["follow_ups"] is None

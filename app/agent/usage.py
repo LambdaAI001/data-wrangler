@@ -1,5 +1,25 @@
-"""Token usage of model calls, read the same way whatever the call was."""
+"""Token usage of model calls, read the same way whatever the call or provider was.
 
+Every provider reports ``prompt_tokens`` as the whole prompt, cached part included (the
+Anthropic integration adds its cache fields into it). The cached part is reported under a
+different name by each provider:
+
+- Anthropic: ``cache_read_input_tokens`` (read) and ``cache_creation_input_tokens``
+  (written; priced above normal input).
+- OpenAI, Azure OpenAI and OpenAI-compatible APIs: ``prompt_tokens_details.cached_tokens``
+  and, on models that charge for writes, ``prompt_tokens_details.cache_write_tokens``.
+- Gemini: ``cached_content_token_count`` (implicit caching has no write charge).
+
+Output is reported differently too. OpenAI's ``completion_tokens`` and Anthropic's output
+already include reasoning, but Gemini reports its thinking apart, as
+``thoughts_token_count``, and bills it as output: it is added to ``completion_tokens``, or
+costs and budgets would count only the visible answer.
+
+Haystack's Agent sums usage across steps key by key, nested keys included, so the same
+reading works for one call and for a whole run.
+"""
+
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,11 +29,22 @@ from haystack.dataclasses import ChatMessage
 @dataclass(frozen=True, slots=True)
 class TokenUsage:
     prompt_tokens: int = 0
+    """The whole prompt, including the cached and cache-written parts."""
     completion_tokens: int = 0
+    """Output billed, reasoning included."""
+    cached_prompt_tokens: int = 0
+    """Part of ``prompt_tokens`` read from the provider's prompt cache (billed far lower)."""
+    cache_write_tokens: int = 0
+    """Part of ``prompt_tokens`` written to the cache (billed higher by some providers)."""
 
     @property
     def total(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+    @property
+    def uncached_prompt_tokens(self) -> int:
+        """Prompt tokens billed at the normal input price."""
+        return max(self.prompt_tokens - self.cached_prompt_tokens - self.cache_write_tokens, 0)
 
     @classmethod
     def of_agent_result(cls, result: dict[str, Any]) -> "TokenUsage":
@@ -30,16 +61,33 @@ class TokenUsage:
 
     @classmethod
     def of_mapping(cls, usage: Any) -> "TokenUsage":
-        if not isinstance(usage, dict):
+        if not isinstance(usage, Mapping):
             return cls()
-        return cls(_int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens")))
+        details = usage.get("prompt_tokens_details")
+        details = details if isinstance(details, Mapping) else {}
+        prompt = _int(usage.get("prompt_tokens"))
+        cached = (
+            _int(usage.get("cache_read_input_tokens"))
+            + _int(details.get("cached_tokens"))
+            + _int(usage.get("cached_content_token_count"))
+        )
+        written = _int(usage.get("cache_creation_input_tokens")) + _int(
+            details.get("cache_write_tokens")
+        )
+        # Never more cached than prompted, whatever a provider reports.
+        cached = min(cached, prompt)
+        written = min(written, prompt - cached)
+        completion = _int(usage.get("completion_tokens")) + _int(usage.get("thoughts_token_count"))
+        return cls(prompt, completion, cached, written)
 
     def __add__(self, other: "TokenUsage") -> "TokenUsage":
         return TokenUsage(
             self.prompt_tokens + other.prompt_tokens,
             self.completion_tokens + other.completion_tokens,
+            self.cached_prompt_tokens + other.cached_prompt_tokens,
+            self.cache_write_tokens + other.cache_write_tokens,
         )
 
 
 def _int(value: Any) -> int:
-    return value if isinstance(value, int) and value > 0 else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0

@@ -40,7 +40,13 @@ async def test_deep_mode_streams_and_saves_its_plan_and_review(live: LiveApp) ->
         assert detail["messages"][1]["analysis"] == {
             "mode": "deep",
             "plan": ["Check the data", "Run the numbers"],
-            "review": {"ok": True, "issues": [], "revised": False},
+            "review": {
+                "ok": True,
+                "issues": [],
+                "revised": False,
+                "findings": [],
+                "reviewer": "test-model",
+            },
         }
 
 

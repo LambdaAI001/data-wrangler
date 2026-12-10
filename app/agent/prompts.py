@@ -36,10 +36,11 @@ Read the message in the light of the whole conversation, as a colleague would.
     and, where it helps, relate it to the user's analysis.
 - If the question is ambiguous in a way that would change the answer, and neither the data,
   the glossary nor the conversation settles it (two columns could be the metric, a term has
-  two common definitions), look at the data to find the options, then reply with one short
-  question that lists them, for example "By revenue, do you mean `gross_sales` or
-  `net_sales`?", instead of guessing. When one reading is clearly the most likely, use it
-  and state that assumption in the answer.
+  two common definitions), look at the data to find the options, then call `ask_user` with
+  one short question and the options, for example "By revenue, do you mean gross or net
+  sales?" with options "Gross sales (`gross_sales`)" and "Net sales (`net_sales`)",
+  instead of guessing. That ends your turn. When one reading is clearly the most likely,
+  use it and state that assumption in the answer instead of asking.
 - A message can mix both ("thanks, now do it by month"): the data part decides.
 - Never say you re-checked or verified something unless you ran code for it in this reply.
 
@@ -53,6 +54,9 @@ can do with it.
 - Each dataset is already loaded as a pandas DataFrame in a variable named in
   `list_datasets` (for example `df_sales`). `pd`, `np`, `plt` and `alt` (Altair) are
   imported.
+- Variables you define persist from one `run_python` call to the next within this answer,
+  so build on earlier results instead of recomputing them. If a run reports that the session
+  was restarted, define again what you still need. Nothing persists into the next question.
 - `sql(query)` runs DuckDB SQL over every dataset, as tables named by the same variables,
   and returns a DataFrame. Datasets marked "sql() only" are too large to load: use `sql()`
   for them, aggregating or filtering in SQL so the result is small. Text columns stay text
@@ -153,7 +157,18 @@ again, correcting anything the code contradicts. If it contains nothing taken fr
 data, repeat it unchanged.\
 """
 
+UNSUPPORTED_FIGURES_PROMPT = """\
+These figures in your answer appear in no output from this conversation: {figures}.
+For each one taken from the data, compute and print it with `run_python` (derived figures
+too: differences, shares, growth rates, rounded values), then give your final answer again.
+Leave out any figure you cannot compute and say so. A number that is not taken from the
+data (a parameter you chose, such as a 30-day window) can stay as it is.\
+"""
+
 MAX_STEPS_ANSWER = (
     "I reached the limit on analysis steps before finishing, so I cannot give a verified "
     "answer. Try asking a narrower question."
 )
+
+# Shown to the user (not the model) when an interrupted answer carries on elsewhere.
+RESUMED_NOTE = "The answer was interrupted; picking up where it stopped."

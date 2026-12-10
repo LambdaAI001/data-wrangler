@@ -1,5 +1,6 @@
 """In-memory stand-ins for storage, repositories, the LLM and the executor."""
 
+import contextlib
 import io
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -11,7 +12,7 @@ from haystack import component
 from haystack.dataclasses import ChatMessage, ToolCall
 
 from app.db.models import Dataset, DatasetStatus
-from app.executor import ExecutionResult
+from app.executor import ExecutionResult, ExecutionSession
 from app.infra.storage import AsyncReadable
 
 
@@ -144,6 +145,8 @@ class ScriptedChatGenerator:
     def __init__(self, replies: Sequence[ChatMessage | Exception]) -> None:
         self._replies = list(replies)
         self.calls: list[list[ChatMessage]] = []
+        self.generation_kwargs: list[dict[str, Any] | None] = []
+        """Each call's generation settings, in the order of ``calls``."""
 
     @component.output_types(replies=list[ChatMessage])
     def run(
@@ -154,6 +157,7 @@ class ScriptedChatGenerator:
         streaming_callback: Any = None,
     ) -> dict[str, list[ChatMessage]]:
         self.calls.append(list(messages))
+        self.generation_kwargs.append(generation_kwargs)
         if not self._replies:
             raise AssertionError("the scripted generator ran out of replies")
         reply = self._replies.pop(0)
@@ -191,12 +195,23 @@ class FakeExecutor:
     def __init__(self, *results: ExecutionResult) -> None:
         self._results = list(results)
         self.calls: list[tuple[str, dict[str, Path]]] = []
+        self.sessions_opened = 0
+        self.sessions_closed = 0
 
     async def execute(
         self, code: str, datasets: Mapping[str, Path], timeout_s: float
     ) -> ExecutionResult:
         self.calls.append((code, dict(datasets)))
         return self._results.pop(0) if self._results else ExecutionResult(stdout="")
+
+    @contextlib.asynccontextmanager
+    async def session(self) -> AsyncIterator[ExecutionSession]:
+        """Runs each call through ``execute``; counts the sessions opened and closed."""
+        self.sessions_opened += 1
+        try:
+            yield self
+        finally:
+            self.sessions_closed += 1
 
 
 class FakeAudit:
